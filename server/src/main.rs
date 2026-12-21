@@ -70,7 +70,7 @@ impl App {
         let known: Vec<_> = self.online.lock().unwrap().iter().map(|s| (s.device, s.sid)).collect();
         for (d, sid) in known { if self.db.lock().unwrap().device(d).is_err() { self.kick(sid); } }
     }
-    fn kick(&self, sid: u32) { self.engine.send(Cmd::Ctrl { sid, data: br#"{"bye":true}"#.to_vec() }); self.engine.send(Cmd::Close { sid }); }
+    fn kick(&self, sid: u32) { for _ in 0..3 { self.engine.send(Cmd::Ctrl { sid, data: br#"{"bye":true}"#.to_vec() }); } self.engine.send(Cmd::Close { sid }); }
 }
 fn welcome(u: &db::User, d: &db::Device) -> Welcome {
     Welcome { err: String::new(), ip: std::net::Ipv4Addr::from(ip_of(d.id)).to_string(), dns: vec!["1.1.1.1".into(), "8.8.8.8".into()], until: u.access_until(), calls: vec![d.room_v.clone(), d.room_b.clone()] }

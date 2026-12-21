@@ -58,7 +58,8 @@ fn room(app: Arc<App>, device: i64, video: bool, stop: Arc<AtomicBool>) {
         match visit(&app, device, video, &stop) {
             Ok(()) => pause = 1,
             Err(e) => {
-                if begin.elapsed() > Duration::from_secs(120) { pause = 1; }
+                // Звонок успел поработать — значит, VK нас не отвергает, можно вернуться сразу.
+                if begin.elapsed() > Duration::from_secs(10) { pause = 1; }
                 app.trouble(format!("звонок устройства {device}: {e}"));
                 pause = (pause * 2).min(120);
             }
@@ -77,7 +78,8 @@ fn visit(app: &Arc<App>, device: i64, video: bool, stop: &AtomicBool) -> Result<
         Err(vk::Error::LinkGone) if !hash.is_empty() => {
             // Старый звонок закрылся: создаём новый и сообщаем приложению, если оно на связи.
             app.db.lock().unwrap().set_room(device, video, "")?;
-            return Err("звонок закрылся, создаём новый".into());
+            app.trouble(format!("звонок устройства {device} закрылся, создаём новый"));
+            return Ok(());
         }
         Err(e) => return Err(e.to_string()),
     };

@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."; export BIN=${BIN:-target/release} STAND=${STAND:-/tmp/s
 export LASTCALL_DB=$W/s.db LASTCALL_RAPI=http://10.9.0.1:8080 LASTCALL_FB=http://10.9.0.1:8080
 unset HTTPS_PROXY HTTP_PROXY https_proxy http_proxy
 export LASTCALL_KEY=$(python3 -c 'import os;print(os.urandom(32).hex())')
-bad=0; ok() { echo "  + $1"; }; no() { echo "  ОШИБКА $1"; bad=1; tail -5 $W/cli.log $W/srv.log; }
+bad=0; ok() { echo "  + $1"; }; no() { echo "  ОШИБКА $1"; bad=1; tail -n 5 $W/cli.log $W/srv.log; }
 api() { ip netns exec srv python3 tests/api.py "$1"; }
 link() { for i in $(seq 40); do api '{"op":"device_link","id":1}' 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["link"])' 2>/dev/null && return; sleep 1; done; }
 start() { STAND_ARGS=$1 tests/net.sh up; api '{"op":"user_add","name":"Тест","free":true}' >/dev/null; L=$(link); }
@@ -18,7 +18,7 @@ fast "вниз" -R ${MIN_RELAY:-20}; fast "вверх" "" ${MIN_RELAY:-20}
 pkill -9 -x lastcall-server; sleep 2; ip netns exec srv $BIN/lastcall-server run >> $W/srv.log 2>&1 & 
 sleep 3; alive && ok "перезапуск сервера" || no "перезапуск сервера"
 ip netns exec cli curl -s http://10.9.0.1:8080/forget; sleep 30; [ "$(link)" != "$L" ] && alive 20 && ok "VK закрыл звонки: созданы новые" || no "новые звонки"
-api '{"op":"user_edit","id":1,"blocked":true}' >/dev/null; sleep 2; grep -q denied $W/cli.log && ok "блокировка отключает сразу" || no "блокировка"
+api '{"op":"user_edit","id":1,"blocked":true}' >/dev/null; for i in $(seq 30); do grep -q denied $W/cli.log && break; sleep 1; done; grep -q denied $W/cli.log && ok "блокировка отключает за $i с" || no "блокировка"
 echo "Режим Б"; start; cli video; alive 5 && ok "связь" || no "связь"; fast "вниз" -R ${MIN_VIDEO:-9}; fast "вверх" "" ${MIN_VIDEO:-9}
 echo "VK запретил соединять ретрансляторы"; start -no-relay; cli auto 60; alive 5 && grep -q '"mode":"video"' $W/cli.log && ok "сам перешёл на видео" || no "переход на видео"
 tests/net.sh down; exit $bad

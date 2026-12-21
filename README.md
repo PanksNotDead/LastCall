@@ -48,3 +48,7 @@ sudo python3 tests/bot_test.py
 ## Лицензия
 
 GPL-3.0. Порядок гостевого входа и согласования с видеосервером разобран в проектах [olcRTC / ghostlane](https://github.com/ghostlane-project/olcrtc) (Apache-2.0), [WDTT-Plus](https://github.com/Ivan4537/WDTT-Plus) и [proxy-turn-vk-android](https://github.com/amurcanov/proxy-turn-vk-android) (GPL-3.0).
+
+## Готовые файлы
+
+В разделе Releases: `LastCall-arm64-v8a.apk` для большинства телефонов, `LastCall-armeabi-v7a.apk` для старых, `LastCall-Admin.apk` для владельца. Новый релиз собирается при отправке метки `vX.Y.Z`.
