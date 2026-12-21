@@ -1,0 +1,9 @@
+target/
+*.db*
+node_modules/
+.gradle/
+build/
+local.properties
+*.apk
+*.jks
+*.so

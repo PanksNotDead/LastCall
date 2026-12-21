@@ -1,0 +1,303 @@
+//! Telegram-бот: подписка, оплата по СБП, приглашения. Владельцу — подтверждение оплаты одной кнопкой.
+use crate::db::{Claim, Confirmed, Payment, User};
+use crate::{time, App};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Default)]
+pub struct Tg { name: Mutex<String> }
+impl Tg { pub fn name(&self) -> String { self.name.lock().unwrap().clone() } }
+
+pub fn rub(k: i64) -> String { if k % 100 == 0 { format!("{} ₽", k / 100) } else { format!("{},{:02} ₽", k / 100, (k % 100).abs()) } }
+pub fn plural(n: i64, one: &str, few: &str, many: &str) -> String {
+    let w = match (n % 10, n % 100) { (_, 11..=14) => many, (1, _) => one, (2..=4, _) => few, _ => many };
+    format!("{n} {w}")
+}
+fn months(n: i64) -> String { plural(n, "месяц", "месяца", "месяцев") }
+fn devices(n: i64) -> String { plural(n, "устройство", "устройства", "устройств") }
+fn esc(s: &str) -> String { s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;") }
+
+fn http(secs: u64) -> ureq::Agent { ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(secs))).http_status_as_error(false).build().into() }
+fn call(app: &App, method: &str, body: Value, secs: u64) -> Result<Value, String> {
+    let token = app.db.lock().unwrap().get("bot_token");
+    if token.is_empty() { return Err("бот не настроен".into()); }
+    let base = std::env::var("LASTCALL_TG").unwrap_or("https://api.telegram.org".into());
+    // Адрес содержит ключ бота, поэтому в сообщение об ошибке он не попадает.
+    let mut r = http(secs).post(format!("{base}/bot{token}/{method}")).send_json(&body).map_err(|_| "Telegram не отвечает".to_string())?;
+    let v: Value = r.body_mut().read_json().map_err(|_| "Telegram ответил непонятно".to_string())?;
+    if v["ok"] == true { Ok(v["result"].clone()) } else { Err(format!("Telegram: {}", v["description"].as_str().unwrap_or("отказ"))) }
+}
+type Keys = Vec<Vec<(String, String)>>;
+fn markup(k: Keys) -> Value {
+    json!({"inline_keyboard": k.into_iter().map(|r| r.into_iter().map(|(t, d)| if d.starts_with("https://") { json!({"text": t, "url": d}) } else { json!({"text": t, "callback_data": d}) }).collect::<Vec<_>>()).collect::<Vec<_>>()})
+}
+fn b(t: impl Into<String>, d: impl Into<String>) -> (String, String) { (t.into(), d.into()) }
+pub fn say(app: &App, chat: i64, text: &str, keys: Keys) {
+    if chat == 0 { return; }
+    let mut m = json!({"chat_id": chat, "text": text, "parse_mode": "HTML", "link_preview_options": {"is_disabled": true}});
+    if !keys.is_empty() { m["reply_markup"] = markup(keys); }
+    if let Err(e) = call(app, "sendMessage", m, 20) { app.trouble(e); }
+}
+/// Меняет сообщение с кнопками; если нельзя — присылает новое.
+fn show(app: &App, chat: i64, msg: i64, text: &str, keys: Keys) {
+    if msg != 0 {
+        let m = json!({"chat_id": chat, "message_id": msg, "text": text, "parse_mode": "HTML", "link_preview_options": {"is_disabled": true}, "reply_markup": markup(keys.clone())});
+        match call(app, "editMessageText", m, 20) { Ok(_) => return, Err(e) if e.contains("not modified") => return, _ => {} }
+    }
+    say(app, chat, text, keys);
+}
+
+pub fn poll(app: Arc<App>) {
+    let mut offset = 0i64;
+    let mut token = String::new();
+    loop {
+        let t = app.db.lock().unwrap().get("bot_token");
+        if t.is_empty() { app.tg.name.lock().unwrap().clear(); std::thread::sleep(Duration::from_secs(5)); continue; }
+        if t != token {
+            match call(&app, "getMe", json!({}), 20) {
+                Ok(v) => { *app.tg.name.lock().unwrap() = v["username"].as_str().unwrap_or("").into(); token = t; offset = 0; }
+                Err(e) => { app.tg.name.lock().unwrap().clear(); app.trouble(e); std::thread::sleep(Duration::from_secs(15)); continue; }
+            }
+        }
+        match call(&app, "getUpdates", json!({"offset": offset, "timeout": 50, "allowed_updates": ["message", "callback_query"]}), 65) {
+            Ok(v) => for u in v.as_array().into_iter().flatten() {
+                offset = u["update_id"].as_i64().unwrap_or(offset) + 1;
+                update(&app, u);
+            },
+            Err(e) => { app.trouble(e); std::thread::sleep(Duration::from_secs(5)); }
+        }
+    }
+}
+
+fn update(app: &Arc<App>, u: &Value) {
+    if let Some(m) = u.get("message") {
+        let chat = m["chat"]["id"].as_i64().unwrap_or(0);
+        if m["chat"]["type"] != "private" { return; }
+        let from = &m["from"];
+        let admin = app.db.lock().unwrap().admins().contains(&chat);
+        // Владелец присылает APK боту — бот раздаёт этот же файл клиентам.
+        if let (true, Some(f)) = (admin, m["document"]["file_id"].as_str()) {
+            if m["document"]["file_name"].as_str().is_some_and(|n| n.ends_with(".apk")) {
+                app.db.lock().unwrap().set("apk", f).ok();
+                return say(app, chat, "Приложение сохранено. Теперь клиенты получат его по кнопке «Скачать приложение».", vec![]);
+            }
+        }
+        let text = m["text"].as_str().unwrap_or("");
+        let arg = text.strip_prefix("/start ").unwrap_or("").trim();
+        if let Some(code) = arg.strip_prefix("admin_") {
+            let d = app.db.lock().unwrap();
+            if !code.is_empty() && code == d.get("admin_code") {
+                d.add_admin(chat).ok();
+                d.set("admin_code", &lastcall_core::hex(&lastcall_core::random::<8>())).ok();
+                drop(d);
+                return say(app, chat, "Вы владелец. Сюда будут приходить оплаты на проверку.\n\nЧтобы клиенты могли скачать приложение, пришлите мне файл APK.", vec![]);
+            }
+        }
+        if let Some(code) = arg.strip_prefix("link_") {
+            let r = app.db.lock().unwrap().attach(code, chat);
+            match r { Ok(u) => { app.refresh(u.id); say(app, chat, "Подписка привязана к вашему Telegram.", vec![]); } Err(e) => return say(app, chat, &esc(&e), vec![]) }
+        }
+        let me = app.db.lock().unwrap().by_tg(chat);
+        let me = match me {
+            Some(u) => u,
+            None => {
+                let mut name = format!("{} {}", from["first_name"].as_str().unwrap_or(""), from["last_name"].as_str().unwrap_or("")).trim().to_string();
+                if name.is_empty() { name = format!("Telegram {chat}"); }
+                let mut d = app.db.lock().unwrap();
+                let by = arg.strip_prefix("ref_").map_or(0, |c| d.inviter(c));
+                match d.add_user(&name, chat, false, by) {
+                    Ok(u) => { if let Some(n) = from["username"].as_str() { d.edit_user(u.id, None, Some(&format!("@{n}")), None, None).ok(); } u }
+                    Err(e) => { drop(d); return app.trouble(e); }
+                }
+            }
+        };
+        return home(app, &me, 0);
+    }
+    if let Some(q) = u.get("callback_query") {
+        let chat = q["from"]["id"].as_i64().unwrap_or(0);
+        let msg = q["message"]["message_id"].as_i64().unwrap_or(0);
+        let r = press(app, chat, msg, q["data"].as_str().unwrap_or(""));
+        let mut a = json!({"callback_query_id": q["id"]});
+        if let Err(e) = r { a["text"] = json!(e.chars().take(190).collect::<String>()); a["show_alert"] = json!(true); }
+        call(app, "answerCallbackQuery", a, 20).ok();
+    }
+}
+
+fn status(u: &User) -> String {
+    if u.blocked { return "Доступ приостановлен".into(); }
+    if u.free { return "Доступ: бессрочный".into(); }
+    if u.until > time::now() { return format!("Подписка до <b>{}</b>, {}", time::date(u.until), devices(u.devices)); }
+    if u.credit_until > time::now() { return format!("Оплата проверяется. Доступ открыт до <b>{}</b> (МСК)", time::date_time(u.credit_until)); }
+    if u.until > 0 { format!("Подписка закончилась {}", time::date(u.until)) } else { "Подписки пока нет".into() }
+}
+fn home(app: &App, u: &User, msg: i64) {
+    let d = app.db.lock().unwrap();
+    let (trial, support, apk, days) = (d.num("trial_days") > 0 && !u.trial_used && !u.free && u.until == 0, d.get("support"), !d.get("apk").is_empty(), d.num("trial_days"));
+    let ref_on = d.num("ref_on") == 1;
+    drop(d);
+    let mut t = status(u);
+    if u.balance != 0 { t += &format!("\nБаланс: {}", rub(u.balance)); }
+    let mut k: Keys = vec![];
+    if u.active() { k.push(vec![b("Подключить телефон", "dev")]); }
+    if trial { k.push(vec![b(format!("Попробовать {} бесплатно", plural(days, "день", "дня", "дней")), "trial")]); }
+    if !u.free { k.push(vec![b(if u.until > 0 { "Продлить" } else { "Купить подписку" }, "buy")]); }
+    if apk { k.push(vec![b("Скачать приложение", "apk")]); }
+    if ref_on && !u.free { k.push(vec![b("Пригласить друга", "ref")]); }
+    if let Some(s) = support.strip_prefix('@') { k.push(vec![b("Поддержка", format!("https://t.me/{s}"))]); }
+    show(app, u.tg, msg, &t, k);
+}
+
+fn press(app: &Arc<App>, chat: i64, msg: i64, data: &str) -> Result<(), String> {
+    let p: Vec<&str> = data.split(':').collect();
+    let n = |i: usize| p.get(i).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+    // Кнопки владельца: право проверяется по списку, а не по самой кнопке.
+    if matches!(p[0], "ok" | "no") {
+        if !app.db.lock().unwrap().admins().contains(&chat) { return Err("Это может только владелец".into()); }
+        let t = decide(app, n(1), p[0] == "ok")?;
+        show(app, chat, msg, &t, vec![]);
+        return Ok(());
+    }
+    let u = app.db.lock().unwrap().by_tg(chat).ok_or("Нажмите /start")?;
+    if u.blocked { return Err("Доступ приостановлен. Напишите в поддержку".into()); }
+    let back = || vec![b("Назад", "home")];
+    match p[0] {
+        "home" => home(app, &u, msg),
+        "trial" => { let u = app.db.lock().unwrap().trial(u.id)?; app.refresh(u.id); home(app, &u, msg); }
+        "buy" => {
+            let d = app.db.lock().unwrap();
+            let k: Keys = (1..=d.num("max_devices")).map(|i| vec![b(format!("{} — {} в месяц", devices(i), rub(d.price(i))), format!("m:{i}"))]).chain([back()]).collect();
+            drop(d);
+            show(app, chat, msg, "Сколько телефонов подключить?", k);
+        }
+        "m" => {
+            let dv = n(1);
+            let price = app.db.lock().unwrap().price(dv);
+            let mut t = format!("{}: на какой срок?", devices(dv));
+            if u.until > time::now() && dv != u.devices { t += "\n\nОставшиеся дни пересчитаем по новой цене."; }
+            let k: Keys = [1, 3, 6, 12].iter().map(|m| vec![b(format!("{} — {}", months(*m), rub(price * m)), format!("o:{dv}:{m}"))]).chain([vec![b("Назад", "buy")]]).collect();
+            show(app, chat, msg, &t, k);
+        }
+        "o" => {
+            if app.db.lock().unwrap().get("sbp_phone").is_empty() { return Err("Оплата пока не настроена. Напишите в поддержку".into()); }
+            let pay = app.db.lock().unwrap().order(u.id, n(1), n(2))?;
+            if pay.amount == 0 {
+                show(app, chat, msg, &format!("{}, {}: {} с баланса.", devices(pay.devices), months(pay.months), rub(pay.from_balance)), vec![vec![b("Оплатить с баланса", format!("bal:{}", pay.id))], back()]);
+                return Ok(());
+            }
+            let d = app.db.lock().unwrap();
+            let mut t = format!("Переведите по СБП ровно <b>{}</b>\n\nТелефон: <code>{}</code>\nБанк: {}\nПолучатель: {}\n\nКопейки важны: по ним мы узнаём ваш перевод. Комментарий не нужен.", rub(pay.amount), esc(&d.get("sbp_phone")), esc(&d.get("sbp_bank")), esc(&d.get("sbp_name")));
+            if pay.from_balance > 0 { t += &format!("\n\nЕщё {} спишем с баланса.", rub(pay.from_balance)); }
+            drop(d);
+            show(app, chat, msg, &t, vec![vec![b("Я оплатил", format!("paid:{}", pay.id))], vec![b("Отмена", format!("x:{}", pay.id))]]);
+        }
+        "x" => { app.db.lock().unwrap().cancel(n(1), u.id)?; home(app, &u, msg); }
+        "bal" => {
+            let pay = app.db.lock().unwrap().payment(n(1))?;
+            if pay.user != u.id || pay.kind != "balance" { return Err("Это не ваша заявка".into()); }
+            let c = app.db.lock().unwrap().confirm(pay.id)?;
+            app.refresh(u.id);
+            home(app, &c.user, msg);
+        }
+        "paid" => {
+            let c = app.db.lock().unwrap().claim(n(1), u.id)?;
+            app.refresh(u.id);
+            let t = match c {
+                Claim::Credit(until) => format!("Спасибо! Проверяем перевод.\n\nДоступ уже открыт до <b>{}</b> (МСК). Когда оплата подтвердится, он продлится автоматически.", time::date_time(until)),
+                Claim::Wait("active") => "Спасибо! Проверяем перевод. Подписка ещё действует, новый срок добавится после подтверждения.".into(),
+                Claim::Wait(_) => "Спасибо! Проверяем перевод. Доступ откроется после подтверждения, мы сразу напишем.".into(),
+            };
+            show(app, chat, msg, &t, vec![back()]);
+            let (pay, admins) = { let d = app.db.lock().unwrap(); (d.payment(n(1))?, d.admins()) };
+            let u = app.db.lock().unwrap().user(u.id)?;
+            for a in admins { say(app, a, &request(app, &pay, &u, ""), ask(pay.id)); }
+        }
+        "dev" => {
+            if !u.active() { return Err("Сначала оформите подписку".into()); }
+            let ds = app.db.lock().unwrap().devices(u.id)?;
+            let k: Keys = ds.iter().take(u.devices as usize).enumerate().map(|(i, d)| vec![b(if d.bound { format!("{}. {}", i + 1, if d.name.is_empty() { "Телефон" } else { &d.name }) } else { format!("{}. Свободно — подключить", i + 1) }, format!("d:{}", d.id))]).chain([back()]).collect();
+            show(app, chat, msg, "Одна ссылка работает на одном телефоне. Выберите место:", k);
+        }
+        "d" => {
+            let (d, link) = { let db = app.db.lock().unwrap(); let d = db.device(n(1))?; if d.user != u.id { return Err("Это не ваше устройство".into()); } let l = db.link(&d); (d, l) };
+            if !u.active() { return Err("Сначала оформите подписку".into()); }
+            let t = format!("Нажмите на ссылку, чтобы скопировать её. Затем откройте приложение LastCall и нажмите «Вставить ссылку».\n\n<code>{}</code>\n\nНикому её не пересылайте: ссылка только для одного телефона.", link?);
+            let mut k: Keys = vec![];
+            if d.bound { k.push(vec![b("Подключить другой телефон вместо этого", format!("r:{}", d.id))]); }
+            k.push(vec![b("Назад", "dev")]);
+            show(app, chat, msg, &t, k);
+        }
+        "r" => {
+            { let db = app.db.lock().unwrap(); if db.device(n(1))?.user != u.id { return Err("Это не ваше устройство".into()); } db.reset_device(n(1), false)?; }
+            app.refresh(u.id);
+            return press(app, chat, msg, &format!("d:{}", n(1)));
+        }
+        "apk" => { let f = app.db.lock().unwrap().get("apk"); call(app, "sendDocument", json!({"chat_id": chat, "document": f, "caption": "Откройте файл и разрешите установку."}), 30)?; }
+        "ref" => {
+            let d = app.db.lock().unwrap();
+            let (all, paid) = d.invited(u.id);
+            let t = format!("Ваша ссылка для друга:\n<code>https://t.me/{}?start=ref_{}</code>\n\nКогда друг оплатит в первый раз, вы получите {} на баланс, а он — ещё {}.\n\nПришли по ссылке: {all}, оплатили: {paid}", app.tg.name(), u.id, rub(d.num("ref_bonus") * 100), plural(d.num("ref_days"), "день", "дня", "дней"));
+            drop(d);
+            show(app, chat, msg, &t, vec![back()]);
+        }
+        _ => return Err("Кнопка устарела, нажмите /start".into()),
+    }
+    Ok(())
+}
+
+fn ask(id: i64) -> Keys { vec![vec![b("Подтвердить", format!("ok:{id}")), b("Не пришло", format!("no:{id}"))]] }
+fn request(app: &App, p: &Payment, u: &User, head: &str) -> String {
+    let bad = app.db.lock().unwrap().payments(Some("rejected"), 500).unwrap_or_default().iter().filter(|x| x.user == u.id).count();
+    let mut t = format!("{head}Оплата №{}\n<b>{}</b>\n{} {}\n{}, {}", p.id, rub(p.amount), esc(&u.name), esc(&u.note), devices(p.devices), months(p.months));
+    if p.from_balance > 0 { t += &format!("\nС баланса: {}", rub(p.from_balance)); }
+    if p.credit { t += "\nДоступ открыт на время проверки"; }
+    if bad > 0 { t += &format!("\nРаньше не приходило: {bad}"); }
+    t
+}
+/// Решение владельца по заявке — из бота или из приложения. Возвращает текст для владельца.
+pub fn decide(app: &Arc<App>, id: i64, ok: bool) -> Result<String, String> {
+    let p = app.db.lock().unwrap().payment(id)?;
+    if ok {
+        let c = app.db.lock().unwrap().confirm(id)?;
+        if c.already { return Ok(format!("Оплата №{id} уже была подтверждена")); }
+        confirmed(app, &c);
+        app.refresh(c.user.id);
+        Ok(format!("Подтверждено: №{id}, {}, {}\nПодписка до {}", rub(p.amount), esc(&c.user.name), time::date(c.user.until)))
+    } else {
+        let u = app.db.lock().unwrap().reject(id)?;
+        app.refresh(u.id);
+        say(app, u.tg, &format!("Перевод на {} не нашёлся, поэтому подписка не продлена.\n\nЕсли вы платили, пришлите чек в поддержку.", rub(p.amount)), vec![vec![b("Меню", "home")]]);
+        Ok(format!("Отклонено: №{id}, {}, {}", rub(p.amount), esc(&u.name)))
+    }
+}
+pub fn confirmed(app: &App, c: &Confirmed) {
+    let mut t = format!("Оплата подтверждена. Подписка до <b>{}</b>.", time::date(c.user.until));
+    if c.bonus_days > 0 { t += &format!("\nПо приглашению добавили {}.", plural(c.bonus_days, "день", "дня", "дней")); }
+    say(app, c.user.tg, &t, vec![vec![b("Подключить телефон", "dev")]]);
+    if let Some(i) = &c.inviter { say(app, i.tg, &format!("Ваш друг оплатил подписку. Вам начислено {}, на балансе {}.", rub(c.bonus), rub(i.balance)), vec![]); }
+}
+pub fn refunded(app: &App, u: &User) { say(app, u.tg, &format!("Оплата возвращена на баланс: сейчас там {}.", rub(u.balance)), vec![]); }
+
+/// Раз в минуту: напоминания о сроке и о непроверенных оплатах.
+pub fn chores(app: &Arc<App>) {
+    let (rem, nag, admins) = { let d = app.db.lock().unwrap(); d.sweep().ok(); (d.reminders().unwrap_or_default(), d.nagging().unwrap_or_default(), d.admins()) };
+    let mut offline = vec![];
+    for (u, days) in rem {
+        let t = match days { -1 => "Подписка закончилась.".to_string(), 1 => format!("Подписка закончится завтра, {}.", time::date_time(u.until)), n => format!("Подписка закончится через {}, {}.", plural(n, "день", "дня", "дней"), time::date(u.until)) };
+        if u.tg != 0 { say(app, u.tg, &t, vec![vec![b("Продлить", "buy")]]); } else { offline.push(format!("{} — {}", esc(&u.name), if days < 0 { "срок закончился".into() } else { format!("до {}", time::date(u.until)) })); }
+    }
+    for a in admins {
+        if !offline.is_empty() { say(app, a, &format!("Клиенты без Telegram, которым пора продлить:\n{}", offline.join("\n")), vec![]); }
+        for p in &nag { if let Ok(u) = { let r = app.db.lock().unwrap().user(p.user); r } { say(app, a, &request(app, p, &u, "Ждёт проверки. "), ask(p.id)); } }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn words() {
+        assert_eq!((months(1), months(3), months(12), months(21)), ("1 месяц".into(), "3 месяца".into(), "12 месяцев".into(), "21 месяц".into()));
+        assert_eq!((rub(24963), rub(5000), rub(-5000)), ("249,63 ₽".into(), "50 ₽".into(), "-50 ₽".into()));
+    }
+}

@@ -1,0 +1,18 @@
+[package]
+name = "lastcall-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+lastcall-core = { path = "../core" }
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+ring.workspace = true
+rusqlite = { version = "0.37", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+qrcodegen = "1.8"
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }

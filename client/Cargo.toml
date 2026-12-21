@@ -1,0 +1,21 @@
+[package]
+name = "lastcall-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "lastcall"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "lastcall-cli"
+path = "src/cli.rs"
+
+[dependencies]
+lastcall-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+libc.workspace = true
+jni = { version = "0.21", default-features = false }
