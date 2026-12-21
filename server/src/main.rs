@@ -183,13 +183,16 @@ fn setup(db: &db::Db) -> Result<[u8; 32], String> {
 }
 
 fn main() {
+    unsafe { libc::umask(0o077); }
     let a: Vec<String> = std::env::args().skip(1).collect();
     let path = std::env::var("LASTCALL_DB").unwrap_or("/var/lib/lastcall/lastcall.db".into());
     let r = match a.first().map(|s| s.as_str()) {
         Some("run") => run(&path),
         Some("admin-link") => db::Db::open(&path).and_then(|d| { setup(&d)?; println!("{}", api::admin_link(&d, a.get(1).map_or("", |s| s))); Ok(()) }),
+        Some("api-port") => db::Db::open(&path).and_then(|d| { setup(&d)?; println!("{}", d.get("api_port")); Ok(()) }),
+        Some("backup") => db::Db::open(&path).and_then(|d| d.backup(&format!("{}/backup-{}.db", std::path::Path::new(&path).parent().map_or(".".into(), |p| p.display().to_string()), time::now()))),
         Some("probe") => probe(),
-        _ => Err("команды: run | admin-link <адрес сервера> | probe".into()),
+        _ => Err("команды: run | admin-link <адрес сервера> | api-port | backup | probe".into()),
     };
     if let Err(e) = r { eprintln!("Ошибка: {e}"); std::process::exit(1); }
 }
@@ -230,7 +233,6 @@ fn probe() -> Result<(), String> {
 
 fn run(path: &str) -> Result<(), String> {
     if let Some(d) = std::path::Path::new(path).parent() { std::fs::create_dir_all(d).ok(); }
-    unsafe { libc::umask(0o077); }
     let d = db::Db::open(path)?;
     let private = setup(&d)?;
     let (etx, erx) = std::sync::mpsc::channel();

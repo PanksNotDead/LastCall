@@ -71,6 +71,8 @@ impl Db {
         c.execute_batch(SCHEMA).map_err(e)?;
         Ok(Db { c })
     }
+    /// Целая копия базы, даже если сервер сейчас работает.
+    pub fn backup(&self, to: &str) -> Res<()> { self.run("VACUUM INTO ?", [to]).map(|_| ()) }
     fn tx<T>(&mut self, f: impl FnOnce(&Self) -> Res<T>) -> Res<T> {
         self.c.execute_batch("BEGIN IMMEDIATE").map_err(e)?;
         match f(self) {

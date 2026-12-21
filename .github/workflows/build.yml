@@ -1,0 +1,80 @@
+name: Сборка
+on:
+  push: { branches: [main], tags: ["v*"] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  core:
+    name: Ядро и сервер
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "1.24.x", cache: false }
+      - run: rustup toolchain install stable --profile minimal --target x86_64-unknown-linux-musl && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools iperf3 iptables
+      - run: cargo test --workspace
+      - run: cargo build --release --target x86_64-unknown-linux-musl -p lastcall-server
+      - run: cargo build --release --target x86_64-unknown-linux-musl -p lastcall-client --bin lastcall-cli
+      - run: cd tests/stand && GOFLAGS=-mod=mod CGO_ENABLED=0 go build -o /tmp/stand .
+      - run: mkdir -p bin && cp target/x86_64-unknown-linux-musl/release/lastcall-{server,cli} /tmp/stand bin/ && ls -l bin
+      - name: Бот
+        run: sudo env BIN=$PWD/bin python3 tests/bot_test.py
+      - name: Сквозная проверка
+        run: sudo env BIN=$PWD/bin STAND=$PWD/bin/stand tests/e2e.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: bin, path: bin }
+  apk:
+    name: Приложения
+    needs: core
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - run: rustup toolchain install stable --profile minimal --target aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@v2
+        with: { tool: cargo-ndk }
+      - run: |
+          export ANDROID_NDK_HOME="$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -P 26 -o android/client/src/main/jniLibs build --release -p lastcall-client --lib
+      - uses: actions/download-artifact@v4
+        with: { name: bin, path: bin }
+      - run: mkdir -p android/admin/src/main/assets && cp bin/lastcall-server deploy/install.sh android/admin/src/main/assets/
+      - name: Ключ подписи
+        env: { KEYSTORE: "${{ secrets.KEYSTORE_BASE64 }}", PASSWORD: "${{ secrets.KEYSTORE_PASSWORD }}" }
+        run: |
+          if [ -n "$KEYSTORE" ]; then echo "$KEYSTORE" | base64 -d > "$RUNNER_TEMP/k.jks"; { echo "KEYSTORE_FILE=$RUNNER_TEMP/k.jks"; echo "KEYSTORE_PASSWORD=$PASSWORD"; } >> "$GITHUB_ENV"
+          else echo "::warning::Нет постоянного ключа подписи: следующая сборка не установится поверх этой"; fi
+      - run: cd android && ./gradlew --no-daemon -q :client:assembleRelease :admin:assembleRelease :client:assembleDebug :admin:assembleDebug
+      - run: |
+          mkdir -p apk
+          for a in arm64-v8a armeabi-v7a x86_64; do cp android/client/build/outputs/apk/release/client-$a-release.apk apk/LastCall-$a.apk; done
+          cp android/admin/build/outputs/apk/release/admin-release.apk apk/LastCall-Admin.apk
+          mkdir -p test && cp android/client/build/outputs/apk/debug/client-x86_64-debug.apk test/client-debug.apk && cp android/admin/build/outputs/apk/debug/admin-debug.apk test/
+          ls -l apk; for f in apk/LastCall-arm64-v8a.apk apk/LastCall-Admin.apk; do "$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)/aapt2" dump permissions $f; done
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: apk }
+      - uses: actions/upload-artifact@v4
+        with: { name: test-apk, path: test }
+  emulator:
+    name: Эмулятор
+    needs: apk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bin, path: bin }
+      - uses: actions/download-artifact@v4
+        with: { name: test-apk, path: apk }
+      - run: chmod +x bin/* && echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with: { api-level: 34, arch: x86_64, profile: pixel_6, disable-animations: false, emulator-options: "-no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim", script: tests/emulator.sh }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: shots, path: shots }

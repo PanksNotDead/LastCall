@@ -1,0 +1,5 @@
+-keep class com.jcraft.jsch.** { *; }
+-dontwarn com.jcraft.jsch.**
+-dontwarn org.**
+-dontwarn com.sun.jna.**
+-dontwarn javax.**
