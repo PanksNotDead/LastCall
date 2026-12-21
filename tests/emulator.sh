@@ -1,6 +1,6 @@
 #!/bin/bash
 # В эмуляторе: приложение владельца показывает настоящий сервер, приложение клиента подключается через стенд.
-set -x; cd "$(dirname "$0")/.."; mkdir -p shots; IP=$(ip route get 1.1.1.1 | awk '{for(i=1;i<NF;i++)if($i=="src")print $(i+1)}'); D=/tmp/emu; rm -rf $D; mkdir -p $D
+set -x; export LC_ALL=C.UTF-8; cd "$(dirname "$0")/.."; mkdir -p shots; IP=$(ip route get 1.1.1.1 | awk '{for(i=1;i<NF;i++)if($i=="src")print $(i+1)}'); D=/tmp/emu; rm -rf $D; mkdir -p $D
 export BIN=$PWD/bin LASTCALL_DB=$D/s.db LASTCALL_RAPI=http://$IP:8080 LASTCALL_FB=http://$IP:8080
 shot() { sleep ${2:-2}; adb exec-out screencap -p > shots/$1.png; }
 text() { adb shell uiautomator dump /sdcard/u.xml >/dev/null; adb shell cat /sdcard/u.xml; }
@@ -26,5 +26,14 @@ tap "Подключить" 1; shot client-busy 0; for i in $(seq 40); do text | 
 R=0; text | grep -q 'text="Подключено"' || R=1
 adb shell ping -c 5 -W 2 198.51.100.1; api '{"op":"state"}' | tee shots/state.json | python3 -c 'import json,sys;d=json.load(sys.stdin)["users"];d=[x for u in d for x in u["list"] if x["id"]==1][0];print(d);sys.exit(not(d["online"] and d["bound"]))' || R=1
 tap "Приложения" 3; shot client-apps; adb shell input keyevent 4; sleep 2; tap "Отключить"; shot client-stopped
+# Установка сервера из приложения по SSH — на саму эту машину, под обычным пользователем с sudo.
+sudo pkill -x lastcall-server; sleep 1
+sudo useradd -m -s /bin/bash vps && echo 'vps:Test-pass1' | sudo chpasswd && sudo usermod -aG sudo vps
+sudo mkdir -p /run/sshd && printf 'PasswordAuthentication yes\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-test.conf && sudo systemctl restart ssh
+field() { adb shell input tap $(text | python3 -c 'import re,sys;m=re.findall(r"class=\"android.widget.EditText\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]",sys.stdin.read())[int(sys.argv[1])];a=list(map(int,m));print((a[0]+a[2])//2,(a[1]+a[3])//2)' $1); sleep 1; [ -n "$3" ] && for i in $(seq $3); do adb shell input keyevent 67; done; adb shell input text "$2"; adb shell input keyevent 111; sleep 1; }
+adb shell pm clear app.lastcall.admin; adb shell am start -W -n app.lastcall.admin/.AdminActivity; shot setup
+tap "Установить сервер"; field 0 10.0.2.2; field 2 vps 6; field 3 Test-pass1; shot setup-form; tap "НАЧАТЬ" 6 || tap "Начать" 6
+shot setup-trust; tap "ПРОДОЛЖИТЬ" 3 || tap "Продолжить" 3; shot setup-progress 3; for i in $(seq 30); do text | grep -q 'text="Клиенты"' && break; sleep 2; done; shot setup-done
+text | grep -q 'text="Клиенты"' && systemctl is-active lastcall || { R=1; sudo journalctl -u lastcall -u ssh -n 30 --no-pager; }
 adb logcat -d | grep -iE 'AndroidRuntime|lastcall' | tail -60 > shots/log.txt; cp $D/*.log shots/; grep -q 'FATAL EXCEPTION' shots/log.txt && R=1
 exit $R
