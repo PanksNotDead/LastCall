@@ -19,5 +19,4 @@ base64 = "0.22"
 opt-level = 3
 lto = "fat"
 codegen-units = 1
-panic = "abort"
 strip = true

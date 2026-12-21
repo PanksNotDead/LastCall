@@ -35,6 +35,8 @@ pub fn supervise(app: Arc<App>) {
     let mut live: HashMap<(i64, bool), Arc<AtomicBool>> = HashMap::new();
     loop {
         let want: HashSet<(i64, bool)> = app.db.lock().unwrap().live_devices().unwrap_or_default().iter().flat_map(|d| [(d.id, false), (d.id, true)]).collect();
+        // Поток звонка мог закончиться из-за сбоя: тогда признак держит только эта таблица.
+        live.retain(|_, stop| Arc::strong_count(stop) > 1);
         live.retain(|k, stop| { let keep = want.contains(k); if !keep { stop.store(true, Ordering::Relaxed); } keep });
         let mut new: Vec<_> = want.into_iter().filter(|k| !live.contains_key(k)).collect();
         // Сначала основные звонки, потом запасные.

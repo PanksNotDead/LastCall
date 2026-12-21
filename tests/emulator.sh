@@ -30,9 +30,10 @@ tap "Приложения" 3; shot client-apps; adb shell input keyevent 4; slee
 sudo pkill -x lastcall-server; sleep 1
 sudo useradd -m -s /bin/bash vps && echo 'vps:Test-pass1' | sudo chpasswd && sudo usermod -aG sudo vps
 sudo mkdir -p /run/sshd && printf 'PasswordAuthentication yes\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-test.conf && sudo systemctl restart ssh
-field() { adb shell input tap $(text | python3 -c 'import re,sys;m=re.findall(r"class=\"android.widget.EditText\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]",sys.stdin.read())[int(sys.argv[1])];a=list(map(int,m));print((a[0]+a[2])//2,(a[1]+a[3])//2)' $1); sleep 1; [ -n "$3" ] && for i in $(seq $3); do adb shell input keyevent 67; done; adb shell input text "$2"; adb shell input keyevent 111; sleep 1; }
+keys() { for k in "$@"; do adb shell input keyevent $k; done; }
 adb shell pm clear app.lastcall.admin; adb shell am start -W -n app.lastcall.admin/.AdminActivity; shot setup
-tap "Установить сервер"; field 0 10.0.2.2; field 2 vps 6; field 3 Test-pass1; shot setup-form; tap "НАЧАТЬ" 6 || tap "Начать" 6
+tap "Установить сервер"; adb shell input tap $(text | python3 -c 'import re,sys;a=list(map(int,re.search(r"class=\"android.widget.EditText\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]",sys.stdin.read()).groups()));print((a[0]+a[2])//2,(a[1]+a[3])//2)'); sleep 2
+adb shell input text 10.0.2.2; keys 61 61 123 67 67 67 67; adb shell input text vps; keys 61; adb shell input text Test-pass1; shot setup-form; tap "НАЧАТЬ" 6 || tap "Начать" 6
 shot setup-trust; tap "ПРОДОЛЖИТЬ" 3 || tap "Продолжить" 3; shot setup-progress 3; for i in $(seq 30); do text | grep -q 'text="Клиенты"' && break; sleep 2; done; shot setup-done
 text | grep -q 'text="Клиенты"' && systemctl is-active lastcall || { R=1; sudo journalctl -u lastcall -u ssh -n 30 --no-pager; }
 adb logcat -d | grep -iE 'AndroidRuntime|lastcall' | tail -60 > shots/log.txt; cp $D/*.log shots/; grep -q 'FATAL EXCEPTION' shots/log.txt && R=1

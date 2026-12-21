@@ -252,6 +252,12 @@ fn run(path: &str) -> Result<(), String> {
     go("clock", Box::new(move || loop { std::thread::sleep(Duration::from_secs(60)); tg::chores(&a); }));
     let a = app.clone();
     go("api", Box::new(move || api::serve(a)));
+    // Сбой в одном звонке остаётся в своём потоке. Без главных потоков работать нельзя: выходим, systemd запустит заново.
+    let old = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |i| {
+        old(i);
+        if !matches!(std::thread::current().name(), Some("room") | Some("signal") | None) { std::process::exit(70); }
+    }));
     println!("LastCall работает");
     eng.run();
     Ok(())
