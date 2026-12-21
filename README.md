@@ -51,4 +51,4 @@ GPL-3.0. Порядок гостевого входа и согласовани�
 
 ## Готовые файлы
 
-В разделе Releases: `LastCall-arm64-v8a.apk` для большинства телефонов, `LastCall-armeabi-v7a.apk` для старых, `LastCall-Admin.apk` для владельца. Новый релиз собирается при отправке метки `vX.Y.Z`.
+В разделе Releases: `LastCall-arm64-v8a.apk` для большинства телефонов, `LastCall-armeabi-v7a.apk` для старых, `LastCall-Admin.apk` для владельца. Новый релиз собирается при смене `version` в `Cargo.toml`.

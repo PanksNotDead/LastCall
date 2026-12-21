@@ -1,6 +1,6 @@
 name: Сборка
 on:
-  push: { branches: [main], tags: ["v*"], paths-ignore: ["*.md"] }
+  push: { branches: [main], paths-ignore: ["*.md"] }
   workflow_dispatch:
 permissions: { contents: read }
 jobs:
@@ -86,7 +86,7 @@ jobs:
           git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" screens
   release:
     name: Релиз
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main'
     needs: emulator
     runs-on: ubuntu-24.04
     permissions: { contents: write }
@@ -96,5 +96,10 @@ jobs:
         with: { name: apk, path: apk }
       - uses: actions/download-artifact@v4
         with: { name: bin, path: bin }
-      - run: cp bin/lastcall-server deploy/install.sh apk/ && cd apk && sha256sum * > SHA256SUMS && gh release create "$GITHUB_REF_NAME" * --prerelease --title "LastCall $GITHUB_REF_NAME"
+      - name: Новая версия в Cargo.toml — новый релиз
+        run: |
+          V="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          if gh release view "$V" >/dev/null 2>&1; then echo "Релиз $V уже есть"; exit 0; fi
+          cp bin/lastcall-server deploy/install.sh apk/ && cd apk && sha256sum * > SHA256SUMS
+          gh release create "$V" * --prerelease --target "$GITHUB_SHA" --title "LastCall $V"
         env: { GH_TOKEN: "${{ github.token }}" }
