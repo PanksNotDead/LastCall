@@ -40,6 +40,11 @@ public final class AdminActivity extends Activity {
     }
     @Override protected void onStart() { super.onStart(); load(); }
     @Override protected void onDestroy() { work.shutdownNow(); super.onDestroy(); }
+    @Override protected void onActivityResult(int r, int code, Intent d) {
+        if (r != 7 || code != RESULT_OK || d == null) return;
+        Ui.toast(this, "Проверяю вход в VK");
+        act("Вход в VK выполнен", op("vk_login", "token", d.getStringExtra("token"), "uid", d.getLongExtra("uid", 0), "expires", d.getLongExtra("expires", 0)));
+    }
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed() { if (user != 0) { user = 0; draw(); } else super.onBackPressed(); }
 
@@ -208,6 +213,7 @@ public final class AdminActivity extends Activity {
         long id = user;
         Ui.add(box, Ui.title(this, u.optString("name")), 18);
         String sub = access(u) + "\nОплачено устройств: " + u.optLong("devices") + (u.optLong("balance") != 0 ? "\nБаланс: " + rub(u.optLong("balance")) : "") + (u.optLong("tg") != 0 ? "\nTelegram привязан " + u.optString("note") : "\nБез Telegram") + (u.optLong("ref_by") != 0 && find(u.optLong("ref_by")) != null ? "\nПришёл от: " + find(u.optLong("ref_by")).optString("name") : "");
+        if (!u.optString("payer").isEmpty()) sub += "\nВ банке: " + u.optString("payer");
         Ui.add(box, Ui.text(this, sub, 16, Ui.SOFT), 6);
         if (!u.optBoolean("free")) Ui.add(box, Ui.button(this, "Получил наличные", true, () -> cash(u)), 16);
 
@@ -227,6 +233,7 @@ public final class AdminActivity extends Activity {
         Ui.row(c, "Число устройств", "Без изменения срока", Ui.TEXT, () -> number("Число устройств", "От 1 до 20", String.valueOf(u.optLong("devices")), n -> act("Сохранено", op("user_devices", "id", id, "devices", n))));
         Ui.row(c, "Изменить баланс", "В рублях", Ui.TEXT, () -> number("Изменить баланс", "Рублей (можно с минусом)", "50", n -> act("Баланс изменён", op("user_balance", "id", id, "rubles", n))));
         if (u.optLong("tg") == 0) Ui.row(c, "Привязать Telegram", "Ссылка, которую нужно открыть клиенту", Ui.TEXT, () -> ask(op("user_tg", "id", id), r -> share((String) r)));
+        Ui.row(c, "Имя отправителя в банке", u.optString("payer").isEmpty() ? "Не указано" : u.optString("payer"), Ui.TEXT, () -> { LinearLayout f = Ui.form(this); EditText e = Ui.field(f, "Например: Иван П.", u.optString("payer"), false); Ui.dialog(this, "Имя отправителя").setView(f).setNegativeButton("Отмена", null).setPositiveButton("Сохранить", (d, w) -> act("Сохранено", op("user_payer", "id", id, "payer", e.getText().toString()))).show(); });
         Ui.row(c, "Переименовать", null, Ui.TEXT, () -> { LinearLayout f = Ui.form(this); EditText e = Ui.field(f, "Имя", u.optString("name"), false); Ui.dialog(this, "Имя клиента").setView(f).setNegativeButton("Отмена", null).setPositiveButton("Сохранить", (d, w) -> act("Сохранено", op("user_edit", "id", id, "name", e.getText().toString()))).show(); });
         Ui.row(c, "Разрешить повторный пробный период", "Если телефон раньше был у другого клиента", Ui.TEXT, () -> act("Разрешено", op("user_unlock", "id", id)));
         Ui.toggle(c, "Бесплатно и бессрочно", u.optBoolean("free"), v -> act("Сохранено", op("user_edit", "id", id, "free", v)));
@@ -276,7 +283,9 @@ public final class AdminActivity extends Activity {
             long id = p.optLong("id");
             LinearLayout c = Ui.card(box);
             c.addView(Ui.title(this, rub(p.optLong("amount"))));
-            Ui.add(c, Ui.text(this, who(p.optLong("user")) + "\n" + order(p) + (p.optBoolean("credit") ? "\nДоступ открыт на время проверки" : ""), 16, Ui.SOFT), 4);
+            JSONObject pu = find(p.optLong("user"));
+            String payer = pu == null ? "" : pu.optString("payer");
+            Ui.add(c, Ui.text(this, (payer.isEmpty() ? "" : "От: " + payer + "\n") + who(p.optLong("user")) + "\n" + order(p) + (p.optBoolean("credit") ? "\nДоступ открыт на время проверки" : ""), 16, Ui.SOFT), 4);
             Ui.add(c, Ui.pair(this, Ui.button(this, "Подтвердить", true, () -> act("Подтверждено", op("pay_confirm", "id", id))), Ui.button(this, "Не пришло", false, () -> Ui.confirm(this, "Перевод не пришёл?", "Доступ на время проверки сразу закроется.", "Не пришло", () -> act("Отклонено", op("pay_reject", "id", id))))), 14);
         }
         JSONArray h = arr("payments");
@@ -309,10 +318,22 @@ public final class AdminActivity extends Activity {
         if (!bot.isEmpty() && !s.optBoolean("bot_admin")) Ui.add(c, Ui.button(this, "Стать владельцем в боте", true, () -> { try { startActivity(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://t.me/" + bot + "?start=admin_" + s.optString("admin_code")))); } catch (android.content.ActivityNotFoundException e) { Ui.toast(this, "Telegram не установлен"); } }), 12);
 
         c = Ui.card(box);
+        c.addView(Ui.head(this, "Аккаунт VK"));
+        JSONObject vk = s.optJSONObject("vk");
+        boolean byAccount = s.optString("rooms_mode").equals("account");
+        Ui.add(c, Ui.text(this, vk == null ? "Не выполнен. Нужен, если VK закроет гостевой вход: тогда сервер сам начнёт создавать звонки через аккаунт." : "Вход выполнен: " + vk.optString("name") + "\nЕсли VK закроет гостевой вход, сервер сам перейдёт на аккаунт.", 16, Ui.SOFT), 6);
+        if (vk == null) Ui.add(c, Ui.button(this, "Войти в VK", true, () -> startActivityForResult(new Intent(this, app.lastcall.ui.VkLoginActivity.class), 7)), 12);
+        else {
+            Ui.toggle(c, "Создавать новые звонки через аккаунт сразу", byAccount, v -> act("Сохранено", op("rooms_mode", "mode", v ? "account" : "guest")));
+            Ui.row(c, "Войти заново", "Если вход устарел или нужен другой аккаунт", Ui.TEXT, () -> startActivityForResult(new Intent(this, app.lastcall.ui.VkLoginActivity.class), 7));
+            Ui.row(c, "Выйти из VK", "Звонки снова будут создаваться только гостем", Ui.BAD, () -> Ui.confirm(this, "Выйти из VK?", "Звонки, созданные аккаунтом, перестанут обновляться.", "Выйти", () -> { app.lastcall.ui.VkLoginActivity.logout(); act("Вы вышли", op("vk_logout")); }));
+        }
+
+        c = Ui.card(box);
         c.addView(Ui.head(this, "Настройки"));
-        String[][] f = {{"bot_token", "Токен бота"}, {"support", "Поддержка: @имя в Telegram"}, {"sbp_phone", "Телефон для СБП"}, {"sbp_bank", "Банк"}, {"sbp_name", "Получатель, как в банке"}, {"price_first", "Первое устройство, ₽ в месяц"}, {"price_more", "Каждое следующее, ₽ в месяц"}, {"max_devices", "Устройств в боте, не больше"}, {"trial_days", "Пробный период, дней (0 — выключен)"}, {"credit_hours", "Доступ после «Я оплатил», часов (0 — выключен)"}, {"ref_bonus", "За друга пригласившему, ₽"}, {"ref_days", "Другу по приглашению, дней"}};
+        String[][] f = {{"bot_token", "Токен бота"}, {"support", "Поддержка: @имя в Telegram"}, {"sbp_bank", "Банк для перевода по СБП"}, {"sbp_name", "Получатель, как в банке (необязательно)"}, {"price_first", "Первое устройство, ₽ в месяц"}, {"price_more", "Каждое следующее, ₽ в месяц"}, {"max_devices", "Устройств в боте, не больше"}, {"trial_days", "Пробный период, дней (0 — выключен)"}, {"credit_hours", "Доступ после «Я оплатил», часов (0 — выключен)"}, {"ref_bonus", "За друга пригласившему, ₽"}, {"ref_days", "Другу по приглашению, дней"}};
         EditText[] e = new EditText[f.length];
-        for (int i = 0; i < f.length; i++) { e[i] = Ui.field(c, f[i][1], set.optString(f[i][0]), i >= 5); if (i == 0) e[i].setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD); }
+        for (int i = 0; i < f.length; i++) { e[i] = Ui.field(c, f[i][1], set.optString(f[i][0]), i >= 4); if (i == 0) e[i].setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD); }
         boolean[] ref = {set.optString("ref_on").equals("1")};
         Ui.toggle(c, "Приглашения друзей", ref[0], v -> ref[0] = v);
         Ui.add(c, Ui.button(this, "Сохранить настройки", true, () -> {

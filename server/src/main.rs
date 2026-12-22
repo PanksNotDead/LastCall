@@ -113,7 +113,9 @@ fn events(app: Arc<App>, rx: Receiver<Event>) {
                 let a = app.clone();
                 std::thread::spawn(move || {
                     if a.online.lock().unwrap().iter().find(|s| s.sid == sid).is_some_and(|s| s.links >= 48) { return; }
-                    let Ok(j) = a.gate.pass(lastcall_core::vk::create) else { return };
+                    let dev = a.online.lock().unwrap().iter().find(|s| s.sid == sid).map(|s| s.device);
+                    let Some(room) = dev.and_then(|d| a.db.lock().unwrap().device(d).ok()).map(|d| d.room_v) else { return };
+                    let Ok(j) = a.vk_join(&room) else { return };
                     let (_, pairs) = a.relays(&j.turn, peers);
                     a.engine.send(Cmd::Ctrl { sid, data: serde_json::json!({"r": pairs}).to_string().into_bytes() });
                 });

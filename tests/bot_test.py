@@ -43,7 +43,7 @@ def ok(c, what): print(("  + " if c else "  ОШИБКА ") + what); ok.bad += n
 ok.bad = 0
 user = lambda tg: next(u for u in call({"op": "state"})["users"] if u["tg"] == tg)
 try:
-    call({"op": "settings", "set": {"bot_token": "1:x", "sbp_phone": "+7 900 000-00-00", "sbp_bank": "Банк", "sbp_name": "Иван И.", "support": "@help"}}); time.sleep(6)
+    call({"op": "settings", "set": {"bot_token": "1:x", "sbp_bank": "Банк", "sbp_name": "Иван И.", "support": "@help"}}); time.sleep(6)
     code = call({"op": "state"})["server"]["admin_code"]
     ok("владелец" not in msg(666, "/start admin_0000"), "чужой код владельца не даёт прав")
     ok("Вы владелец" in msg(1, f"/start admin_{code}"), "владелец привязан")
@@ -54,17 +54,21 @@ try:
     tap(10, "buy"); ok(buttons(10)[:2] == ["m:1", "m:2"], "выбор устройств")
     ok("700 ₽" not in tap(10, "m:1") and "o:1:3" in buttons(10), "выбор срока")
     msg(20, "/start ref_" + str(user(10)["id"]), "Друг")
-    t = tap(20, "o:1:1"); pid = next(b for b in buttons(20) if b.startswith("paid:")); s = re.search(r"<b>([\d,]+) ₽", t).group(1)
-    ok(249 < float(s.replace(",", ".")) < 250 and "+7 900" in t, f"счёт на {s} ₽ с реквизитами")
+    ok("Как вас зовут в банке" in tap(20, "o:1:1"), "перед первой оплатой бот спрашивает имя отправителя")
+    ok("первую букву" in msg(20, "12345"), "цифры вместо имени не принимаются")
+    t = msg(20, "Пётр  С."); pid = next(b for b in buttons(20) if b.startswith("paid:")); s = re.search(r"<b>([\d,]+) ₽", t).group(1)
+    ok(249 < float(s.replace(",", ".")) < 250 and "номер владельца в <b>Банк" in t and "+7" not in t and "Пётр С." in t, f"счёт на {s} ₽: банк без номера, имя отправителя")
+    ok("на 24 часа" in t and "Номера нет" in t and any(x.get("url") == "https://t.me/help" for m, b in sent for r in (b.get("reply_markup") or {}).get("inline_keyboard", []) for x in r), "в счёте сказано про 24 часа и есть поддержка")
     ok("не ваша" in tap(10, pid), "чужую заявку отметить нельзя")
     t = tap(20, pid); n = pid.split(":")[1]
     ok("Доступ уже открыт" in t and user(20)["active"], "после «Я оплатил» доступ открыт на сутки")
-    ok(f"ok:{n}" in buttons(1) and s in last(1), "владелец получил запрос с суммой")
+    ok(f"ok:{n}" in buttons(1) and s in last(1) and "Пётр С." in last(1), "владелец получил запрос с суммой и именем отправителя")
     ok("только владелец" in tap(20, f"ok:{n}") and user(20)["until"] == 0, "клиент не может подтвердить сам себе")
     ok("проверяем" in tap(20, pid), "повторное нажатие ничего не даёт")
     ok("проверяется" in tap(20, "o:1:1"), "новая заявка до решения не создаётся")
     tap(1, f"no:{n}"); ok(not user(20)["active"], "«Не пришло» сразу закрывает доступ")
     tap(20, "o:1:1"); pid = next(b for b in buttons(20) if b.startswith("paid:")); n = pid.split(":")[1]
+    ok("на 24 часа" not in last(20), "во втором счёте 24 часа не обещаны")
     ok("после подтверждения" in tap(20, pid) and not user(20)["active"], "второй раз подряд доступ в кредит не открывается")
     ok("Раньше не приходило: 1" in last(1), "владелец видит прошлый отказ")
     t = tap(1, f"ok:{n}"); ok("Подтверждено" in t and user(20)["active"], "подтверждение продлило подписку")

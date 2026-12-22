@@ -4,7 +4,7 @@
 set -e
 BIN=${BIN:-target/release}; STAND=${STAND:-/tmp/stand}; W=${W:-/tmp/lc}; NET=${NET:-}
 unset HTTPS_PROXY HTTP_PROXY https_proxy http_proxy ALL_PROXY all_proxy
-export LASTCALL_RAPI=http://10.9.0.1:8080 LASTCALL_FB=http://10.9.0.1:8080 LASTCALL_DB=$W/s.db
+export LASTCALL_RAPI=http://10.9.0.1:8080 LASTCALL_FB=http://10.9.0.1:8080 LASTCALL_VKAPI=http://10.9.0.1:8080 LASTCALL_DB=$W/s.db
 down() { for n in vk srv cli; do ip netns pids $n 2>/dev/null | xargs -r kill -9 2>/dev/null || true; ip netns del $n 2>/dev/null || true; done; }
 up() {
   down; rm -rf "$W"; mkdir -p "$W"

@@ -6,7 +6,7 @@ fn main() {
     if a.len() < 2 { eprintln!("lastcall-cli <ссылка> [auto|relay|video] [метка устройства]"); std::process::exit(2); }
     let key = std::env::var("LASTCALL_KEY").unwrap_or_else(|_| lastcall_core::hex(&lastcall_core::noise::keypair().0));
     let tun = std::env::var("LASTCALL_TUN").unwrap_or("lctest0".into());
-    let c = Client::start(Config { link: a[1].clone(), key, hw: a.get(3).cloned().unwrap_or("cli".into()), name: "Linux".into(), calls: vec![], mode: a.get(2).cloned().unwrap_or("auto".into()) }).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
+    let c = Client::start(Config { link: a[1].clone(), key, hw: a.get(3).cloned().unwrap_or("cli".into()), name: "Linux".into(), calls: vec![], mode: a.get(2).cloned().unwrap_or("auto".into()), vk: std::env::var("LASTCALL_VK_TOKEN").ok().map(|t| { let (t, u) = t.split_once(':').expect("токен:id"); lastcall_core::vk::Account::login(t, u.parse().unwrap(), 0).unwrap_or_else(|e| { eprintln!("VK: {e}"); std::process::exit(1) }) }) }).unwrap_or_else(|e| { eprintln!("{e}"); std::process::exit(1) });
     let mut up = false;
     loop {
         let Some(s) = c.next(Duration::from_secs(3600)) else { continue };

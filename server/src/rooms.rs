@@ -72,9 +72,9 @@ fn room(app: Arc<App>, device: i64, video: bool, stop: Arc<AtomicBool>) {
 fn visit(app: &Arc<App>, device: i64, video: bool, stop: &AtomicBool) -> Result<(), String> {
     let d = app.db.lock().unwrap().device(device)?;
     let hash = if video { d.room_b } else { d.room_v };
-    let join = if hash.is_empty() { app.gate.pass(vk::create) } else { app.gate.pass(|| vk::join(&hash)) };
+    let join = if hash.is_empty() { app.vk_create() } else { app.vk_join(&hash).map(|j| (hash.clone(), j)) };
     let join = match join {
-        Ok(j) => { app.vk_ok(); j }
+        Ok((room, j)) => { app.vk_ok(); if hash.is_empty() { app.db.lock().unwrap().set_room(device, video, &room)?; app.push_calls(device); } j }
         Err(vk::Error::LinkGone) if !hash.is_empty() => {
             // Старый звонок закрылся: создаём новый и сообщаем приложению, если оно на связи.
             app.db.lock().unwrap().set_room(device, video, "")?;
@@ -83,12 +83,9 @@ fn visit(app: &Arc<App>, device: i64, video: bool, stop: &AtomicBool) -> Result<
         }
         Err(e) => return Err(e.to_string()),
     };
-    if hash.is_empty() {
-        let h = lastcall_core::link::call_hash(&join.link).ok_or("VK прислал непонятное приглашение")?;
-        app.db.lock().unwrap().set_room(device, video, &h)?;
-        app.push_calls(device);
-    }
-    let mut sig = Signal::connect(&join.endpoint, &join.peer)?;
+    let room = app.db.lock().unwrap().device(device)?;
+    let room = if video { room.room_b } else { room.room_v };
+    let mut sig = Signal::connect(&join.endpoint, &join.peer, join.vk)?;
     let mut hello = None;
     let end = Instant::now() + Duration::from_secs(15);
     while hello.is_none() {
@@ -108,11 +105,11 @@ fn visit(app: &Arc<App>, device: i64, video: bool, stop: &AtomicBool) -> Result<
         let Some((note, req)) = B64.decode(text).ok().and_then(|m| Note::read(&app.private, &m).ok()) else { continue };
         let peers = peers(&req);
         if peers.is_empty() { continue; }
-        if creds.1 - 1800 < crate::time::now() { let j = app.gate.pass(vk::create).map_err(|e| e.to_string())?; creds = (j.turn, j.expires); }
+        if creds.1 - 1800 < crate::time::now() { let j = app.vk_join(&room).map_err(|e| e.to_string())?; creds = (j.turn, j.expires); }
         let (group, mut pairs) = app.relays(&creds.0, peers.clone());
         if pairs.is_empty() {
             // Доступ исчерпал число выделений — берём новый.
-            if let Ok(j) = app.gate.pass(vk::create) { creds = (j.turn, j.expires); pairs = app.relays(&creds.0, peers).1; }
+            if let Ok(j) = app.vk_join(&room) { creds = (j.turn, j.expires); pairs = app.relays(&creds.0, peers).1; }
         }
         groups.push_back(group);
         while groups.len() > 3 { groups.pop_front(); }
@@ -140,7 +137,7 @@ fn video_room(app: &Arc<App>, device: i64, mut sig: Signal, hello: Value, stop: 
     if hello["conversation"]["topology"] != "SERVER" {
         let mut ok = false;
         for _ in 0..2 {
-            if let Ok(j) = app.gate.pass(|| vk::join(&hash)) { if let Ok(s) = Signal::connect(&j.endpoint, &j.peer) { extra.push(s); } }
+            if let Ok(j) = app.vk_join(&hash) { if let Ok(s) = Signal::connect(&j.endpoint, &j.peer, j.vk) { extra.push(s); } }
             if sfu::wait_server(&mut sig, &Value::Null, Instant::now() + Duration::from_secs(5)).is_ok() { ok = true; break; }
         }
         if !ok { return Err("звонок не перешёл на видеосервер".into()); }
@@ -156,6 +153,33 @@ fn video_room(app: &Arc<App>, device: i64, mut sig: Signal, hello: Value, stop: 
     if why.contains("завершена") { Ok(()) } else { Err(why) }
 }
 impl App {
+    /// Вход в звонок: `vk:` — аккаунтом владельца, иначе гостем VK Teams.
+    pub fn vk_join(&self, room: &str) -> Result<vk::Join, vk::Error> {
+        let (acct, hash) = vk::split(room);
+        if acct { self.with_account(|a| a.join(hash)) } else { self.gate.pass(|| vk::join(hash)) }
+    }
+    /// Новый звонок. Возвращает, что записать в ссылку клиента. Если VK закрыл гостей — аккаунтом владельца.
+    pub fn vk_create(&self) -> Result<(String, vk::Join), vk::Error> {
+        let by_account = self.db.lock().unwrap().get("rooms") == "account";
+        let acct = |a: &Self| a.with_account(|x| x.create()).and_then(|j| Ok((format!("vk:{}", lastcall_core::link::call_hash(&j.link).ok_or(vk::Error::Other("непонятное приглашение".into()))?), j)));
+        if by_account { return acct(self); }
+        match self.gate.pass(vk::create) {
+            Ok(j) => Ok((lastcall_core::link::call_hash(&j.link).ok_or(vk::Error::Other("непонятное приглашение".into()))?, j)),
+            Err(vk::Error::GuestsRefused) if self.has_account() => { self.trouble("VK не пускает гостей: звонки создаются аккаунтом владельца".into()); acct(self) }
+            Err(e) => Err(e),
+        }
+    }
+    pub fn has_account(&self) -> bool { !self.db.lock().unwrap().get("vk_account").is_empty() }
+    pub fn account(&self) -> Option<vk::Account> { serde_json::from_str(&self.db.lock().unwrap().get("vk_account")).ok() }
+    pub fn set_account(&self, a: Option<&vk::Account>) { self.db.lock().unwrap().set("vk_account", &a.map(|a| serde_json::to_string(a).unwrap()).unwrap_or_default()).ok(); }
+    fn with_account<T>(&self, f: impl FnOnce(&mut vk::Account) -> Result<T, vk::Error>) -> Result<T, vk::Error> {
+        let Some(mut a) = self.account() else { return Err(vk::Error::NeedAccount) };
+        let before = a.clone();
+        let r = self.gate.pass(|| f(&mut a));
+        if a != before { self.set_account(Some(&a)); }
+        if matches!(r, Err(vk::Error::Auth | vk::Error::Captcha)) { self.trouble("Вход в VK устарел: войдите заново в приложении владельца".into()); }
+        r
+    }
     /// Открывает свои выделения напротив выделений клиента. Возвращает пары «адрес клиента, наш адрес».
     pub fn relays(&self, creds: &lastcall_core::turn::Creds, peers: Vec<SocketAddr>) -> (u64, Vec<(SocketAddr, SocketAddr)>) {
         let group = self.new_group();

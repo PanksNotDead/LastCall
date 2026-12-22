@@ -53,6 +53,7 @@ public final class Tunnel extends VpnService {
         String err;
         try {
             JSONObject c = new JSONObject().put("link", p.link()).put("key", p.key()).put("hw", p.hardware()).put("name", Build.MANUFACTURER + " " + Build.MODEL).put("mode", p.mode()).put("calls", new JSONArray(p.calls()));
+            if (!p.vk().isEmpty()) c.put("vk", new JSONObject(p.vk()));
             err = Core.start(c.toString());
         } catch (Exception e) { err = String.valueOf(e.getMessage()); }
         if (err != null) { set(DENIED, err, ""); finish(); return START_NOT_STICKY; }
@@ -85,6 +86,7 @@ public final class Tunnel extends VpnService {
                 set(ON, "Подключено", "");
                 break;
             case "update": learn(j); fire(); break;
+            case "account": { JSONObject a = j.optJSONObject("vk"); new Prefs(this).vk(a == null ? "" : a.toString()); fire(); break; }
             case "traffic": state.rx = j.optLong("rx"); state.tx = j.optLong("tx"); state.links = j.optInt("links"); state.rtt = j.optInt("rtt"); fire(); break;
             case "denied": set(DENIED, reason(j.optString("code")), j.optString("code")); finish(); break;
             default:
@@ -98,6 +100,8 @@ public final class Tunnel extends VpnService {
             case "limit": return "Подключено больше телефонов, чем оплачено";
             case "trial_used": return "На этом телефоне пробный период уже был. Оформите подписку в боте";
             case "unknown": return "Ссылка больше не действует. Возьмите в боте новую";
+            case "need_vk": return "VK не пускает гостей. Войдите в свой аккаунт VK ниже";
+            case "vk_auth": return "Вход в VK устарел. Войдите заново ниже";
             default: return "Сервер отказал в подключении";
         }
     }

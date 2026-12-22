@@ -20,7 +20,7 @@ impl Write for Stream {
 
 pub struct Signal { out: Sender<Option<String>>, waker: Arc<Waker>, events: Receiver<Value>, held: VecDeque<Value>, seq: i64, pub me: String }
 
-fn dial(url: &str) -> Result<WebSocket<Stream>, String> {
+fn dial(url: &str, origin: &str) -> Result<WebSocket<Stream>, String> {
     let (tls, rest) = if let Some(r) = url.strip_prefix("wss://") { (true, r) } else { (false, url.strip_prefix("ws://").ok_or("адрес звонка")?) };
     let host = rest.split(['/', '?']).next().unwrap_or("");
     let addr = if host.contains(':') { host.to_string() } else { format!("{host}:{}", if tls { 443 } else { 80 }) };
@@ -41,15 +41,17 @@ fn dial(url: &str) -> Result<WebSocket<Stream>, String> {
         Stream::Tls(Box::new(rustls::StreamOwned::new(rustls::ClientConnection::new(Arc::new(cfg), name).map_err(|e| e.to_string())?, tcp)))
     } else { Stream::Plain(tcp) };
     let mut req = url.into_client_request().map_err(|e| e.to_string())?;
-    req.headers_mut().insert("Origin", "https://myteam.mail.ru".parse().unwrap());
+    req.headers_mut().insert("Origin", origin.parse().map_err(|_| "origin")?);
     let (ws, _) = tungstenite::client(req, s).map_err(|e| match e { tungstenite::HandshakeError::Failure(f) => f.to_string(), _ => "нет ответа".into() })?;
     Ok(ws)
 }
 
 impl Signal {
-    pub fn connect(endpoint: &str, me: &str) -> Result<Self, String> {
-        let url = format!("{endpoint}{}platform=WEB&appVersion=0.0.0&version=6&device=browser&capabilities=253F&clientType=VK_TEAMS&tgt=join", if endpoint.contains('?') { "&" } else { "?" });
-        let ws = dial(&url)?;
+    /// `vk` — звонок «VK Звонков» (вход аккаунтом), иначе VK Teams.
+    pub fn connect(endpoint: &str, me: &str, vk: bool) -> Result<Self, String> {
+        let p = if vk { "appVersion=1.1&version=5&device=browser&capabilities=2F7F&clientType=VK" } else { "appVersion=0.0.0&version=6&device=browser&capabilities=253F&clientType=VK_TEAMS" };
+        let url = format!("{endpoint}{}platform=WEB&{p}&tgt=join", if endpoint.contains('?') { "&" } else { "?" });
+        let ws = dial(&url, if vk { "https://vk.com" } else { "https://myteam.mail.ru" })?;
         ws.get_ref().tcp().set_nonblocking(true).map_err(|e| e.to_string())?;
         let (out, orx) = std::sync::mpsc::channel();
         let (etx, events) = std::sync::mpsc::channel();

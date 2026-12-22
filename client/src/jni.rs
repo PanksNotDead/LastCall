@@ -38,3 +38,10 @@ pub extern "system" fn Java_app_lastcall_client_Core_setTun(_: JNIEnv, _: JClass
 pub extern "system" fn Java_app_lastcall_client_Core_networkChanged(_: JNIEnv, _: JClass) { if let Some(c) = current() { c.network_changed(); } }
 #[no_mangle]
 pub extern "system" fn Java_app_lastcall_client_Core_stop(_: JNIEnv, _: JClass) { if let Some(c) = CLIENT.lock().unwrap().take() { c.stop(); } }
+/// Проверяет вход в VK и открывает сеанс звонков. Ответ: {"ok": аккаунт} или {"error": текст}. Долгий: вызывать не из главного потока.
+#[no_mangle]
+pub extern "system" fn Java_app_lastcall_client_Core_vkLogin(mut e: JNIEnv, _: JClass, token: JString, uid: jni::sys::jlong, expires: jni::sys::jlong) -> jstring {
+    let t = text(&mut e, &token);
+    let r = match lastcall_core::vk::Account::login(&t, uid, expires) { Ok(a) => serde_json::json!({"ok": a}), Err(x) => serde_json::json!({"error": x.to_string()}) };
+    give(&mut e, Some(r.to_string()))
+}

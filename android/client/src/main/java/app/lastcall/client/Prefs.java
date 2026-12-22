@@ -24,6 +24,9 @@ final class Prefs {
     void calls(String v) { p.edit().putString("calls", v).apply(); }
     long until() { return p.getLong("until", 0); }
     void until(long v) { p.edit().putLong("until", v).apply(); }
+    /** Аккаунт VK (JSON ядра) или пусто. */
+    String vk() { return p.getString("vk", ""); }
+    void vk(String v) { p.edit().putString("vk", v).apply(); }
     String mode() { return p.getString("mode", "auto"); }
     void mode(String v) { p.edit().putString("mode", v).apply(); }
     /** 0 — все приложения, 1 — только выбранные, 2 — все, кроме выбранных. */

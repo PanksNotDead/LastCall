@@ -1,1 +1,2 @@
 -keep class app.lastcall.client.Core { *; }
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }

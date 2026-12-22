@@ -31,6 +31,8 @@ var (
 	noRelay  = flag.Bool("no-relay", false, "запретить соединение ретрансляторов между собой")
 	perUser  = flag.Int("per-user", 10, "выделений на один доступ")
 	sfuMbit  = flag.Float64("sfu-mbit", 20, "предел видеосервера на участника")
+	noGuests = flag.Bool("no-guests", false, "VK не пускает гостей: только аккаунты")
+	accounts = map[string]bool{}
 	mu       sync.Mutex
 	rooms    = map[string]*room{}
 	nextID   = int64(1000)
@@ -39,6 +41,7 @@ var (
 )
 
 type room struct {
+	vk       bool
 	hash     string
 	topology string
 	people   map[int64]*person
@@ -113,24 +116,36 @@ func fb(w http.ResponseWriter, q *http.Request) {
 	f := q.Form
 	mu.Lock()
 	defer mu.Unlock()
-	if f.Get("application_key") != "CIAPPDKGDIHBABABA" {
+	acct := f.Get("application_key") == "TESTPUBKEY1"
+	if f.Get("application_key") != "CIAPPDKGDIHBABABA" && !acct {
 		reply(w, m{"error_code": 100, "error_msg": "key"})
 		return
 	}
 	switch f.Get("method") {
 	case "auth.anonymLogin":
+		var d struct{ Auth_token string }
+		json.Unmarshal([]byte(f.Get("session_data")), &d)
+		if acct && !strings.HasPrefix(d.Auth_token, "ct-") {
+			reply(w, m{"error_code": 102, "error_msg": "token"})
+			return
+		}
 		s := rnd(8)
 		sessions[s] = true
+		accounts[s] = acct
 		reply(w, m{"session_key": s, "uid": "1"})
 		return
 	}
-	if !sessions[f.Get("session_key")] || f.Get("anonymToken") == "" {
+	if !sessions[f.Get("session_key")] || (!acct && f.Get("anonymToken") == "") || accounts[f.Get("session_key")] != acct {
 		reply(w, m{"error_code": 102, "error_msg": "session"})
+		return
+	}
+	if !acct && *noGuests {
+		reply(w, m{"error_code": 960, "error_msg": "guests"})
 		return
 	}
 	switch f.Get("method") {
 	case "vchat.startConversation":
-		r := &room{hash: "room" + rnd(10), topology: "DIRECT", people: map[int64]*person{}}
+		r := &room{vk: acct, hash: "room" + rnd(10), topology: "DIRECT", people: map[int64]*person{}}
 		rooms[r.hash] = r
 		reply(w, bundle(r, true))
 	case "vchat.joinConversationByLink":
@@ -139,13 +154,17 @@ func fb(w http.ResponseWriter, q *http.Request) {
 			reply(w, m{"error_code": 1114, "error_msg": "link"})
 			return
 		}
+		if r.vk && !acct {
+			reply(w, m{"error_code": 960, "error_msg": "guests"})
+			return
+		}
 		reply(w, bundle(r, false))
 	}
 }
 
 func ws(w http.ResponseWriter, q *http.Request) {
 	id, _ := strconv.ParseInt(q.URL.Query().Get("peerId"), 10, 64)
-	if q.URL.Query().Get("clientType") != "VK_TEAMS" {
+	if ct := q.URL.Query().Get("clientType"); ct != "VK_TEAMS" && ct != "VK" {
 		http.Error(w, "clientType", 400)
 		return
 	}
@@ -430,6 +449,32 @@ func main() {
 		reply(w, m{"status": m{"code": 20000}, "results": m{"token": "$uumk" + rnd(8)}})
 	})
 	http.HandleFunc("/fb.do", fb)
+	// API VK для входа аккаунтом: токен вида vktok-<id>.
+	http.HandleFunc("/method/", func(w http.ResponseWriter, q *http.Request) {
+		q.ParseForm()
+		t := q.Form.Get("access_token")
+		if !strings.HasPrefix(t, "vktok-") {
+			reply(w, m{"error": m{"error_code": 5, "error_msg": "auth"}})
+			return
+		}
+		uid, _ := strconv.ParseInt(strings.TrimPrefix(t, "vktok-"), 10, 64)
+		switch strings.TrimPrefix(q.URL.Path, "/method/") {
+		case "users.get":
+			reply(w, m{"response": []m{{"id": uid, "first_name": "Иван", "last_name": "Тестов"}}})
+		case "calls.getSettings":
+			reply(w, m{"response": m{"settings": m{"public_key": "TESTPUBKEY1"}}})
+		case "messages.getCallToken":
+			reply(w, m{"response": m{"token": "ct-" + rnd(6), "api_base_url": fmt.Sprintf("http://%s:8080/", *ip)}})
+		case "calls.start":
+			mu.Lock()
+			r := &room{vk: true, hash: "vkroom" + rnd(10), topology: "DIRECT", people: map[int64]*person{}}
+			rooms[r.hash] = r
+			mu.Unlock()
+			reply(w, m{"response": m{"call_id": "00000000-0000-0000-0000-" + rnd(6), "join_link": "https://vk.com/call/join/" + r.hash}})
+		default:
+			reply(w, m{"error": m{"error_code": 3, "error_msg": "method"}})
+		}
+	})
 	http.HandleFunc("/ws2", ws)
 	// Управление стендом: забыть звонок.
 	http.HandleFunc("/forget", func(w http.ResponseWriter, _ *http.Request) {

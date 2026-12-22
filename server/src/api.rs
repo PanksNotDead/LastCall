@@ -70,6 +70,7 @@ fn op(app: &Arc<App>, v: &Value) -> Result<Value, String> {
         "user_delete" => { lock().delete_user(id)?; touch(json!(true)) }
         "user_cash" => { let c = lock().cash(id, n("devices"), n("months"))?; tg::confirmed(app, &c); touch(json!(c.user)) }
         "user_balance" => { lock().balance(id, n("rubles") * 100, "владелец")?; touch(json!(true)) }
+        "user_payer" => { lock().set_payer(id, s("payer").unwrap_or(""))?; Ok(json!(true)) }
         "user_unlock" => { lock().forget_hardware(id)?; Ok(json!(true)) }
         "user_tg" => { let name = app.tg.name(); if name.is_empty() { return Err("Сначала подключите бота в настройках".into()); } Ok(json!(format!("https://t.me/{name}?start=link_{}", lock().code(id)?))) }
         "device_link" => { let d = lock(); let x = d.device(id)?; let l = d.link(&x)?; Ok(json!({"link": l, "qr": qr(&l)?})) }
@@ -77,6 +78,15 @@ fn op(app: &Arc<App>, v: &Value) -> Result<Value, String> {
         "pay_confirm" => { tg::decide(app, id, true).map(|t| json!(t)) }
         "pay_reject" => { tg::decide(app, id, false).map(|t| json!(t)) }
         "pay_refund" => { let u = lock().refund(id)?; app.refresh(u.id); tg::refunded(app, &u); Ok(json!(u)) }
+        "vk_login" => {
+            let a = lastcall_core::vk::Account::login(s("token").unwrap_or(""), n("uid"), n("expires")).map_err(|e| e.to_string())?;
+            // Прежний сеанс звонков того же человека сохраняем: он нужен для уже созданных звонков.
+            app.set_account(Some(&a));
+            app.rooms_changed.ring();
+            Ok(json!(a.name))
+        }
+        "vk_logout" => { app.set_account(None); lock().set("rooms", "guest")?; Ok(json!(true)) }
+        "rooms_mode" => { let m = s("mode").unwrap_or(""); if !["guest", "account"].contains(&m) { return Err("неизвестный режим".into()); } if m == "account" && !app.has_account() { return Err("Сначала войдите в VK".into()); } lock().set("rooms", m)?; Ok(json!(true)) }
         "settings" => {
             for (k, x) in v["set"].as_object().ok_or("нет настроек")? {
                 let x = x.as_str().ok_or("значение должно быть строкой")?.trim();
@@ -92,6 +102,7 @@ fn op(app: &Arc<App>, v: &Value) -> Result<Value, String> {
 }
 fn state(app: &Arc<App>) -> Result<Value, String> {
     let on = app.online.lock().unwrap().clone();
+    let acct = app.account();
     let d = app.db.lock().unwrap();
     let mut users = vec![];
     for u in d.users()? {
@@ -115,7 +126,7 @@ fn state(app: &Arc<App>) -> Result<Value, String> {
     let mem = |k: &str, t: &str| t.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)?.parse::<i64>().ok()).unwrap_or(0) / 1024;
     let (mi, st) = (read("/proc/meminfo"), read("/proc/self/status"));
     Ok(json!({"now": time::now(), "users": users, "pending": d.payments(Some("claimed"), 100)?, "payments": d.payments(None, 100)?, "settings": set,
-        "server": {"version": env!("CARGO_PKG_VERSION"), "rooms": up, "rooms_all": all, "vk_seen": app.vk_seen(), "load": read("/proc/loadavg").split(' ').next().unwrap_or(""), "mem_total": mem("MemTotal", &mi), "mem_free": mem("MemAvailable", &mi), "mem_self": mem("VmRSS", &st), "bot": app.tg.name(), "bot_admin": !d.admins().is_empty(), "admin_code": d.get("admin_code"), "log": app.log()}}))
+        "server": {"version": env!("CARGO_PKG_VERSION"), "rooms": up, "rooms_all": all, "vk_seen": app.vk_seen(), "load": read("/proc/loadavg").split(' ').next().unwrap_or(""), "mem_total": mem("MemTotal", &mi), "mem_free": mem("MemAvailable", &mi), "mem_self": mem("VmRSS", &st), "vk": acct.map(|a| json!({"name": a.name, "uid": a.uid, "expires": a.expires})), "rooms_mode": d.get("rooms"), "bot": app.tg.name(), "bot_admin": !d.admins().is_empty(), "admin_code": d.get("admin_code"), "log": app.log()}}))
 }
 fn qr(s: &str) -> Result<Vec<String>, String> {
     let q = qrcodegen::QrCode::encode_text(s, qrcodegen::QrCodeEcc::Low).map_err(|e| e.to_string())?;

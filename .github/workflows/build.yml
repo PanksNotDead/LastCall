@@ -98,8 +98,9 @@ jobs:
         with: { name: bin, path: bin }
       - name: Новая версия в Cargo.toml — новый релиз
         run: |
+          if [ -z "$SIGNED" ]; then echo "::warning::Релиз не выпущен: в секретах нет ключа подписи KEYSTORE_BASE64. Добавьте его и запустите сборку заново"; exit 0; fi
           V="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           if gh release view "$V" >/dev/null 2>&1; then echo "Релиз $V уже есть"; exit 0; fi
           cp bin/lastcall-server deploy/install.sh apk/ && cd apk && sha256sum * > SHA256SUMS
           gh release create "$V" * --prerelease --target "$GITHUB_SHA" --title "LastCall $V"
-        env: { GH_TOKEN: "${{ github.token }}" }
+        env: { GH_TOKEN: "${{ github.token }}", SIGNED: "${{ secrets.KEYSTORE_BASE64 != '' && 'yes' || '' }}" }

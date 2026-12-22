@@ -15,6 +15,10 @@ pub struct User {
     pub id: i64, pub name: String, pub tg: i64, pub free: bool, pub blocked: bool, pub until: i64, pub devices: i64, pub balance: i64,
     pub ref_by: i64, pub trial_used: bool, pub credit_used: bool, pub credit_until: i64, pub created: i64, pub note: String,
     #[serde(skip)] pub reminded: i64,
+    /// Имя отправителя, как его покажет банк: «Иван П.».
+    pub payer: String,
+    /// Бот ждёт от клиента имя отправителя для этой заявки ("устройства:месяцы").
+    #[serde(skip)] pub asking: String,
 }
 #[derive(Serialize, Clone, Debug)]
 pub struct Device { pub id: i64, pub user: i64, #[serde(skip)] pub token: String, pub bound: bool, #[serde(skip)] pub key: Vec<u8>, pub hw: String, pub name: String, #[serde(skip)] pub room_v: String, #[serde(skip)] pub room_b: String, pub seen: i64, pub rx: i64, pub tx: i64 }
@@ -35,13 +39,13 @@ CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, user INT
 CREATE INDEX IF NOT EXISTS pay_user ON payments(user, status);
 ";
 /// Настройки, которые можно менять из админки, и их начальные значения.
-pub const SETTINGS: [(&str, &str); 13] = [
+pub const SETTINGS: [(&str, &str); 12] = [
     ("price_first", "250"), ("price_more", "100"), ("max_devices", "5"), ("trial_days", "2"), ("ref_on", "1"), ("ref_bonus", "50"), ("ref_days", "3"),
-    ("credit_hours", "24"), ("sbp_phone", ""), ("sbp_bank", ""), ("sbp_name", ""), ("support", ""), ("bot_token", ""),
+    ("credit_hours", "24"), ("sbp_bank", ""), ("sbp_name", ""), ("support", ""), ("bot_token", ""),
 ];
 
 fn user(r: &Row) -> rusqlite::Result<User> {
-    Ok(User { id: r.get("id")?, name: r.get("name")?, tg: r.get::<_, Option<i64>>("tg")?.unwrap_or(0), free: r.get("free")?, blocked: r.get("blocked")?, until: r.get("until")?, devices: r.get("devices")?, balance: r.get("balance")?, ref_by: r.get("ref_by")?, trial_used: r.get("trial_used")?, credit_used: r.get("credit_used")?, credit_until: r.get("credit_until")?, created: r.get("created")?, note: r.get("note")?, reminded: r.get("reminded")? })
+    Ok(User { id: r.get("id")?, name: r.get("name")?, tg: r.get::<_, Option<i64>>("tg")?.unwrap_or(0), free: r.get("free")?, blocked: r.get("blocked")?, until: r.get("until")?, devices: r.get("devices")?, balance: r.get("balance")?, ref_by: r.get("ref_by")?, trial_used: r.get("trial_used")?, credit_used: r.get("credit_used")?, credit_until: r.get("credit_until")?, created: r.get("created")?, note: r.get("note")?, reminded: r.get("reminded")?, payer: r.get("payer")?, asking: r.get("asking")? })
 }
 fn device(r: &Row) -> rusqlite::Result<Device> {
     let key: Option<Vec<u8>> = r.get("key")?;
@@ -69,6 +73,8 @@ impl Db {
         c.busy_timeout(std::time::Duration::from_secs(5)).map_err(e)?;
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-1000;").map_err(e)?;
         c.execute_batch(SCHEMA).map_err(e)?;
+        // Поля, добавленные в версии 0.2: в старой базе их нет, ошибку «уже есть» пропускаем.
+        for q in ["ALTER TABLE users ADD COLUMN payer TEXT NOT NULL DEFAULT ''", "ALTER TABLE users ADD COLUMN asking TEXT NOT NULL DEFAULT ''"] { let _ = c.execute(q, []); }
         Ok(Db { c })
     }
     /// Целая копия базы, даже если сервер сейчас работает.
@@ -105,6 +111,16 @@ impl Db {
             d.user(id)
         })
     }
+    /// Имя отправителя; пустое — сбросить. Возвращает, для какой заявки его спрашивали.
+    pub fn set_payer(&self, id: i64, payer: &str) -> Res<String> {
+        let p: String = payer.split_whitespace().collect::<Vec<_>>().join(" ");
+        let n = p.chars().count();
+        if !p.is_empty() && (!(2..=40).contains(&n) || !p.chars().all(|c| c.is_alphabetic() || " .-".contains(c))) { return Err("Напишите только имя и первую букву фамилии, например: Иван П.".into()); }
+        let asked = self.user(id)?.asking;
+        self.run("UPDATE users SET payer=?, asking='' WHERE id=?", params![p, id])?;
+        Ok(asked)
+    }
+    pub fn ask_payer(&self, id: i64, order: &str) -> Res<()> { self.run("UPDATE users SET asking=? WHERE id=?", params![order, id]).map(|_| ()) }
     pub fn edit_user(&self, id: i64, name: Option<&str>, note: Option<&str>, free: Option<bool>, blocked: Option<bool>) -> Res<User> {
         self.user(id)?;
         if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) { self.run("UPDATE users SET name=? WHERE id=?", params![n, id])?; }

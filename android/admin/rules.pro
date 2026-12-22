@@ -3,3 +3,4 @@
 -dontwarn org.**
 -dontwarn com.sun.jna.**
 -dontwarn javax.**
+-keepclassmembers class * { @android.webkit.JavascriptInterface <methods>; }

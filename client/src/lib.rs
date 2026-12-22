@@ -26,6 +26,8 @@ pub struct Config {
     #[serde(default)] pub calls: Vec<String>,
     /// "auto", "relay" (режим В) или "video" (режим Б).
     #[serde(default)] pub mode: String,
+    /// Свой аккаунт VK, если клиент вошёл.
+    #[serde(default)] pub vk: Option<vk::Account>,
 }
 /// Состояние для приложения.
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -39,9 +41,11 @@ pub enum Status {
     Waiting { why: String, secs: u64 },
     /// Повторять бесполезно: нужна оплата или новая ссылка.
     Denied { code: String },
+    /// Обновился сеанс аккаунта VK: сохранить. Пустой — вход устарел.
+    Account { vk: Option<vk::Account> },
     Stopped,
 }
-enum In { Engine(Event), Tun(OwnedFd), Network, Stop, VideoUp, VideoDown(String), Joined(Result<vk::Join, vk::Error>) }
+enum In { Engine(Event), Tun(OwnedFd), Network, Stop, VideoUp, VideoDown(String), Joined((Result<vk::Join, vk::Error>, Option<vk::Account>)) }
 
 pub struct Client { tx: Sender<In>, status: std::sync::Mutex<Receiver<Status>> }
 impl Client {
@@ -125,6 +129,10 @@ impl Control {
             while !self.stop && !self.changed { if let Err(true) = self.turn(end) { break; } }
         }
     }
+    /// Аккаунт мог обновиться в другом потоке: запоминаем и сообщаем приложению.
+    fn account(&mut self, a: Option<vk::Account>) {
+        if a != self.cfg.vk { self.cfg.vk = a.clone(); self.say(Status::Account { vk: a }); }
+    }
     fn learn(&mut self, w: &Welcome) { if w.calls.len() == 2 && w.calls.iter().all(|c| !c.is_empty()) { self.calls = w.calls.clone(); } }
 
     /// Одно событие до срока. Err(true) — срок вышел.
@@ -161,9 +169,15 @@ impl Control {
         self.step("Входим в звонок");
         // Запрос к VK может длиться секунды; кнопка «Отключить» при этом должна работать.
         let (t, h) = (self.tx.clone(), hash.to_string());
-        std::thread::spawn(move || { t.send(In::Joined(vk::join(&h))).ok(); });
-        let j = self.wait(40, "VK не отвечает", |_, x| match x { In::Joined(r) => Some(r.map_err(|e| e.to_string())), _ => None })?;
-        let mut s = Signal::connect(&j.endpoint, &j.peer)?;
+        let acct = self.cfg.vk.clone();
+        std::thread::spawn(move || { t.send(In::Joined(join_room(&h, acct))).ok(); });
+        let j = match self.wait(40, "VK не отвечает", |c, x| match x { In::Joined((r, a)) => { c.account(a); Some(r.map_err(|e| e.to_string())) } _ => None }) {
+            // Без входа в VK повторять бесполезно: приложение попросит войти.
+            Err(Fail::Retry(e)) if e == vk::Error::NeedAccount.to_string() => return Err(Fail::Denied("need_vk".into())),
+            Err(Fail::Retry(e)) if e == vk::Error::Auth.to_string() => return Err(Fail::Denied("vk_auth".into())),
+            r => r?,
+        };
+        let mut s = Signal::connect(&j.endpoint, &j.peer, j.vk)?;
         let end = Instant::now() + Duration::from_secs(15);
         let mut hello = None;
         let mut people = vec![];
@@ -297,8 +311,9 @@ impl Control {
                     if let Ok(w) = serde_json::from_value::<Welcome>(v["welcome"].clone()) { self.learn(&w); self.say(Status::Update { w }); }
                     if v["r"].is_array() { if let Some((g, _)) = growing.take() { self.h.send(Cmd::Bind { group: g, pairs: pairs(&v) }); } }
                 }
-                In::Joined(r) if joining => {
+                In::Joined((r, a)) if joining => {
                     joining = false;
+                    self.account(a);
                     match r {
                         Ok(j) => {
                             let servers: Vec<SocketAddr> = j.turn.hosts().iter().filter_map(|h| h.to_socket_addrs().ok()?.next()).collect();
@@ -324,6 +339,8 @@ impl Control {
                     // Отправляем, а в ответ ничего: каналы умерли раньше, чем это заметил таймер.
                     silent = if s.tx > self.last.tx && s.idle >= 6 { silent + 1 } else { 0 };
                     if silent > 4 { return Err(Fail::Retry("сервер замолчал".into())); }
+                    // Сервер отвечает на проверки связи каждые 15 с; долгая тишина — сеанс закрыт.
+                    if s.idle > 35 { return Err(Fail::Retry("сервер не отвечает".into())); }
                     // Вниз поток тормозит сервер, поэтому нагрузку видно и по приёму: каналы заполнены больше чем на половину.
                     let load = (s.rx - self.last.rx.min(s.rx)) as f64 * 8.0 / (s.links.max(1) as f64 * 1_000_000.0);
                     busy = if s.busy || load > 0.6 { busy + 1 } else { 0 };
@@ -335,8 +352,8 @@ impl Control {
                     if busy >= 2 && s.links + BATCH <= MAX_LINKS && growing.is_none() && !joining && Instant::now() > grow_after {
                         joining = true;
                         busy = 0;
-                        let t = self.tx.clone();
-                        std::thread::spawn(move || { t.send(In::Joined(vk::create())).ok(); });
+                        let (t, room, acct) = (self.tx.clone(), self.calls[0].clone(), self.cfg.vk.clone());
+                        std::thread::spawn(move || { t.send(In::Joined(join_room(&room, acct))).ok(); });
                     }
                     // Тишина: лишние каналы закрываем, чтобы не будить модем.
                     if calm.elapsed() > Duration::from_secs(180) && self.groups.len() > 1 && growing.is_none() {
@@ -346,6 +363,18 @@ impl Control {
                 _ => {}
             }
         }
+    }
+}
+/// Входит в звонок. Звонок `vk:` — только аккаунтом. Звонок VK Teams — гостем, а если VK не пускает гостей — аккаунтом.
+/// Возвращает и аккаунт: сеанс мог обновиться, а устаревший вход сбрасывается.
+fn join_room(room: &str, acct: Option<vk::Account>) -> (Result<vk::Join, vk::Error>, Option<vk::Account>) {
+    let (needs, hash) = vk::split(room);
+    let guest = if needs { Err(vk::Error::NeedAccount) } else { vk::join(hash) };
+    let Some(mut a) = acct else { return (guest, None) };
+    if !matches!(guest, Err(vk::Error::NeedAccount | vk::Error::GuestsRefused)) { return (guest, Some(a)); }
+    match a.join(hash) {
+        Err(vk::Error::Auth | vk::Error::Captcha) => (Err(vk::Error::Auth), None),
+        r => (r, Some(a)),
     }
 }
 fn pairs(v: &Value) -> Vec<(SocketAddr, SocketAddr)> { v["r"].as_array().into_iter().flatten().filter_map(|p| Some((p[0].as_str()?.parse().ok()?, p[1].as_str()?.parse().ok()?))).collect() }

@@ -70,6 +70,8 @@ public final class MainActivity extends Activity {
         Ui.row(c, "Приложения", f == 0 || n == 0 ? "Через LastCall идут все" : (f == 1 ? "Только выбранные: " : "Все, кроме выбранных: ") + n, Ui.TEXT, () -> startActivity(new Intent(this, AppsActivity.class)));
         String m = prefs.mode();
         Ui.row(c, "Режим", m.equals("relay") ? "Только ретрансляторы" : m.equals("video") ? "Только видео" : "Автоматически: быстрый, а если не работает — видео", Ui.TEXT, this::mode);
+        String vk = vkName();
+        Ui.row(c, "Аккаунт VK", vk.isEmpty() ? "Не нужен, пока VK пускает гостей. Войти" : vk, Ui.TEXT, this::account);
         Ui.row(c, "Вставить новую ссылку", "Из буфера обмена", Ui.TEXT, this::paste);
         refresh();
     }
@@ -84,6 +86,11 @@ public final class MainActivity extends Activity {
             EditText e = Ui.field(f, "Ссылка", "", false);
             Ui.dialog(this, "Ссылка подключения").setView(f).setPositiveButton("Сохранить", (d, w) -> save(e.getText().toString())).setNegativeButton("Отмена", null).show();
         }), 10);
+    }
+    private String vkName() { try { return prefs.vk().isEmpty() ? "" : new org.json.JSONObject(prefs.vk()).optString("name", "Вход выполнен"); } catch (Exception e) { return ""; } }
+    private void account() {
+        if (!vkName().isEmpty()) { Ui.confirm(this, "Выйти из VK?", "Пока VK пускает гостей, подключение работает и без входа.", "Выйти", () -> { prefs.vk(""); app.lastcall.ui.VkLoginActivity.logout(); restart(); build(); }); return; }
+        startActivityForResult(new Intent(this, app.lastcall.ui.VkLoginActivity.class), 3);
     }
     private void paste() {
         String t = Ui.clipboard(this);
@@ -114,7 +121,23 @@ public final class MainActivity extends Activity {
         try { i = VpnService.prepare(this); } catch (RuntimeException e) { Ui.toast(this, "На этом устройстве VPN недоступен"); return; }
         if (i != null) startActivityForResult(i, 2); else Tunnel.start(this);
     }
-    @Override protected void onActivityResult(int r, int code, Intent d) { if (r == 2 && code == RESULT_OK) Tunnel.start(this); else if (r == 2) Ui.toast(this, "Без разрешения на VPN подключиться нельзя"); }
+    @Override protected void onActivityResult(int r, int code, Intent d) {
+        if (r == 3) {
+            if (code != RESULT_OK || d == null) return;
+            Ui.toast(this, "Проверяю вход в VK");
+            String t = d.getStringExtra("token"); long uid = d.getLongExtra("uid", 0), exp = d.getLongExtra("expires", 0);
+            new Thread(() -> {
+                String res = Core.vkLogin(t, uid, exp);
+                runOnUiThread(() -> {
+                    try {
+                        org.json.JSONObject j = new org.json.JSONObject(res);
+                        if (j.has("ok")) { prefs.vk(j.getJSONObject("ok").toString()); Ui.toast(this, "Вход выполнен: " + vkName()); restart(); build(); }
+                        else Ui.toast(this, j.optString("error"));
+                    } catch (Exception e) { Ui.toast(this, "Не удалось войти в VK"); }
+                });
+            }).start();
+            return;
+        } if (r == 2 && code == RESULT_OK) Tunnel.start(this); else if (r == 2) Ui.toast(this, "Без разрешения на VPN подключиться нельзя"); }
 
     private void refresh() {
         if (dial == null) return;

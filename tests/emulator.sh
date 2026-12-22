@@ -10,7 +10,7 @@ sudo ip addr replace 198.51.100.1/32 dev lo
 bin/stand -ip $IP > $D/vk.log 2>&1 & sudo -E bin/lastcall-server run > $D/srv.log 2>&1 & sleep 2; sudo chmod -R a+rwX $D
 api() { sudo -E python3 tests/api.py "$1"; }
 api '{"op":"user_add","name":"Анна Петрова"}'; api '{"op":"user_add","name":"Мама","free":true}'; api '{"op":"user_add","name":"Сергей, гараж"}'
-api '{"op":"user_cash","id":1,"devices":2,"months":3}'; api '{"op":"settings","set":{"sbp_phone":"+7 900 000-00-00"}}'
+api '{"op":"user_cash","id":1,"devices":2,"months":3}'; api '{"op":"settings","set":{"sbp_bank":"Т-Банк"}}'
 for i in $(seq 40); do L=$(api '{"op":"device_link","id":1}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["link"])') && break; sleep 1; done
 adb install -r apk/client-debug.apk; adb install -r apk/admin-debug.apk
 O=$(sudo -E bin/lastcall-server admin-link 10.0.2.2)

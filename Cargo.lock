@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "lastcall-client"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "jni",
@@ -1006,7 +1006,7 @@ dependencies = [
 
 [[package]]
 name = "lastcall-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "lastcall-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.22.1",
  "lastcall-core",

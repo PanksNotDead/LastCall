@@ -11,4 +11,5 @@ final class Core {
     static native void setTun(int fd);
     static native void networkChanged();
     static native void stop();
+    static native String vkLogin(String token, long uid, long expires);
 }

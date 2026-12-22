@@ -85,6 +85,18 @@ fn update(app: &Arc<App>, u: &Value) {
         }
         let text = m["text"].as_str().unwrap_or("");
         let arg = text.strip_prefix("/start ").unwrap_or("").trim();
+        // Ответ на вопрос «как вас зовут в банке».
+        if !text.starts_with('/') && !text.trim().is_empty() {
+            let me = app.db.lock().unwrap().by_tg(chat);
+            if let Some(u) = me.filter(|u| !u.asking.is_empty()) {
+                let r = app.db.lock().unwrap().set_payer(u.id, text);
+                match r {
+                    Ok(order) => { if let Err(e) = press(app, chat, 0, &format!("o:{order}")) { say(app, chat, &esc(&e), vec![]); } }
+                    Err(e) => say(app, chat, &esc(&e), vec![]),
+                }
+                return;
+            }
+        }
         if let Some(code) = arg.strip_prefix("admin_") {
             let d = app.db.lock().unwrap();
             if !code.is_empty() && code == d.get("admin_code") {
@@ -162,7 +174,7 @@ fn press(app: &Arc<App>, chat: i64, msg: i64, data: &str) -> Result<(), String> 
     if u.blocked { return Err("Доступ приостановлен. Напишите в поддержку".into()); }
     let back = || vec![b("Назад", "home")];
     match p[0] {
-        "home" => home(app, &u, msg),
+        "home" => { if !u.asking.is_empty() { app.db.lock().unwrap().ask_payer(u.id, "")?; } home(app, &u, msg) }
         "trial" => { let u = app.db.lock().unwrap().trial(u.id)?; app.refresh(u.id); home(app, &u, msg); }
         "buy" => {
             let d = app.db.lock().unwrap();
@@ -179,17 +191,32 @@ fn press(app: &Arc<App>, chat: i64, msg: i64, data: &str) -> Result<(), String> 
             show(app, chat, msg, &t, k);
         }
         "o" => {
-            if app.db.lock().unwrap().get("sbp_phone").is_empty() { return Err("Оплата пока не настроена. Напишите в поддержку".into()); }
+            let (bank, support, hours) = { let d = app.db.lock().unwrap(); (d.get("sbp_bank"), d.get("support"), d.num("credit_hours")) };
+            if bank.is_empty() { return Err("Оплата пока не настроена. Напишите в поддержку".into()); }
+            let order = format!("{}:{}", n(1), n(2));
+            if u.payer.is_empty() || p.get(3) == Some(&"name") {
+                app.db.lock().unwrap().ask_payer(u.id, &order)?;
+                show(app, chat, msg, "Как вас зовут в банке?\n\nНапишите в ответ имя и первую букву фамилии, как их увидит владелец в переводе. Например: <b>Иван П.</b>", vec![vec![b("Отмена", "home")]]);
+                return Ok(());
+            }
             let pay = app.db.lock().unwrap().order(u.id, n(1), n(2))?;
             if pay.amount == 0 {
                 show(app, chat, msg, &format!("{}, {}: {} с баланса.", devices(pay.devices), months(pay.months), rub(pay.from_balance)), vec![vec![b("Оплатить с баланса", format!("bal:{}", pay.id))], back()]);
                 return Ok(());
             }
-            let d = app.db.lock().unwrap();
-            let mut t = format!("Переведите по СБП ровно <b>{}</b>\n\nТелефон: <code>{}</code>\nБанк: {}\nПолучатель: {}\n\nКопейки важны: по ним мы узнаём ваш перевод. Комментарий не нужен.", rub(pay.amount), esc(&d.get("sbp_phone")), esc(&d.get("sbp_bank")), esc(&d.get("sbp_name")));
-            if pay.from_balance > 0 { t += &format!("\n\nЕщё {} спишем с баланса.", rub(pay.from_balance)); }
-            drop(d);
-            show(app, chat, msg, &t, vec![vec![b("Я оплатил", format!("paid:{}", pay.id))], vec![b("Отмена", format!("x:{}", pay.id))]]);
+            let name = app.db.lock().unwrap().get("sbp_name");
+            let mut t = format!("Переведите <b>{}</b> по СБП на номер владельца в <b>{}</b>.", rub(pay.amount), esc(&bank));
+            if !name.is_empty() { t += &format!("\nПолучатель: {}", esc(&name)); }
+            t += "\nНомера нет? Напишите в поддержку.\n\nКопейки важны: по ним владелец находит ваш перевод.";
+            t += &format!("\nОтправитель: <b>{}</b>", esc(&u.payer));
+            if pay.from_balance > 0 { t += &format!("\nЕщё {} спишем с баланса.", rub(pay.from_balance)); }
+            if hours > 0 && !u.credit_used && u.until < crate::time::now() + hours * 3600 {
+                t += &format!("\n\nПосле перевода нажмите «Я оплатил»: доступ откроется на {}, пока владелец проверяет оплату.", plural(hours, "час", "часа", "часов"));
+            } else { t += "\n\nПосле перевода нажмите «Я оплатил»."; }
+            let mut k = vec![vec![b("Я оплатил", format!("paid:{}", pay.id))], vec![b("Другое имя отправителя", format!("o:{order}:name"))]];
+            if let Some(s) = support.strip_prefix('@') { k.push(vec![b("Поддержка", format!("https://t.me/{s}"))]); }
+            k.push(vec![b("Отмена", format!("x:{}", pay.id))]);
+            show(app, chat, msg, &t, k);
         }
         "x" => { app.db.lock().unwrap().cancel(n(1), u.id)?; home(app, &u, msg); }
         "bal" => {
@@ -248,7 +275,7 @@ fn press(app: &Arc<App>, chat: i64, msg: i64, data: &str) -> Result<(), String> 
 fn ask(id: i64) -> Keys { vec![vec![b("Подтвердить", format!("ok:{id}")), b("Не пришло", format!("no:{id}"))]] }
 fn request(app: &App, p: &Payment, u: &User, head: &str) -> String {
     let bad = app.db.lock().unwrap().payments(Some("rejected"), 500).unwrap_or_default().iter().filter(|x| x.user == u.id).count();
-    let mut t = format!("{head}Оплата №{}\n<b>{}</b>\n{} {}\n{}, {}", p.id, rub(p.amount), esc(&u.name), esc(&u.note), devices(p.devices), months(p.months));
+    let mut t = format!("{head}Оплата №{}\n<b>{}</b> от <b>{}</b>\n{} {}\n{}, {}", p.id, rub(p.amount), esc(if u.payer.is_empty() { "?" } else { &u.payer }), esc(&u.name), esc(&u.note), devices(p.devices), months(p.months));
     if p.from_balance > 0 { t += &format!("\nС баланса: {}", rub(p.from_balance)); }
     if p.credit { t += "\nДоступ открыт на время проверки"; }
     if bad > 0 { t += &format!("\nРаньше не приходило: {bad}"); }
