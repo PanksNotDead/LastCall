@@ -38,7 +38,7 @@ try() { # режим, номер попытки
 }
 mark() { cp $W/cli.log $W/cli-$1.log; echo "===== конец: $1" >> $W/srv.log; }
 case ${PLAN:-all} in
-  video) echo "Режим video"; try video 1; mark v1; TMTU=1000 try video 2; mark v2; TMTU=700 try video 3; mark v3; show="v1";;
+  video) echo "Режим video"; try video 1; mark v1; try video 2; mark v2; show="v1";;
   relay) echo "Режим relay"; LONG=150 try relay 1; mark r1; KILL9=1 try relay 2; mark r2; try relay 3; mark r3; show="r1";;
   auto) echo "Авто, призрак"; try relay 1; mark r1; KILL9=1 try relay 2; mark r2; try auto 3; mark a3; show="a3";;
   *) echo "Режим relay: два подключения подряд"; try relay 1; mark r1; try relay 2; mark r2

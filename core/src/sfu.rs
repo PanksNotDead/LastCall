@@ -20,6 +20,11 @@ use str0m::{Candidate, Event, IceCreds, Input, Output, Rtc};
 /// Настоящий ключевой кадр VP8: видеосервер пересылает только то, что похоже на видео.
 const KEYFRAME: [u8; 20] = [0x30, 0x01, 0x00, 0x9d, 0x01, 0x2a, 0x10, 0x00, 0x10, 0x00, 0x00, 0x47, 0x08, 0x85, 0x85, 0x88, 0x99, 0x84, 0x88, 0xfc];
 const MARK: [u8; 3] = [b'L', b'C', 0x80];
+/// Метка куска: видеосервер VK выбрасывает пакеты длиннее ~900 байт, поэтому большие пакеты режем.
+/// За ней байт «номер куска << 4 | всего кусков» и байт номера пакета.
+const PART: [u8; 2] = [b'L', b'F'];
+/// Сколько наших байт кладём в один пакет видео.
+const CHUNK: usize = 600;
 /// С чего начинать: лимит камеры в звонке — около 2 Мбит/с, дальше скорость находит планировщик.
 pub const START_RATE: f64 = 2_000_000.0 / 8.0;
 
@@ -216,13 +221,24 @@ impl Media {
         }
         let _ = Direction::SendOnly;
     }
-    fn write(&mut self, now: Instant, ts: u32, seq: &mut u64, first: bool, last: bool, data: &[u8]) {
+    /// Один наш пакет: целиком или кусками, если длинный. Возвращает, сколько пакетов видео ушло.
+    fn send(&mut self, now: Instant, ts: u32, seq: &mut u64, part_id: &mut u8, first: bool, last: bool, data: &[u8]) -> u32 {
+        if data.len() <= CHUNK { self.write(now, ts, seq, first, last, &[&MARK[..2], data]); return 1; }
+        let n = data.len().div_ceil(CHUNK).min(15);
+        let size = data.len().div_ceil(n);
+        *part_id = part_id.wrapping_add(1);
+        for (i, c) in data.chunks(size).enumerate() {
+            let head = [PART[0], PART[1], (i as u8) << 4 | n as u8, *part_id];
+            self.write(now, ts, seq, first && i == 0, last && i + 1 == n, &[&head, c]);
+        }
+        n as u32
+    }
+    fn write(&mut self, now: Instant, ts: u32, seq: &mut u64, first: bool, last: bool, parts: &[&[u8]]) {
         let Some((mid, pt, ssrc)) = self.tx else { return };
-        let mut b = Vec::with_capacity(data.len() + 24);
+        let mut b = Vec::with_capacity(parts.iter().map(|p| p.len()).sum::<usize>() + 24);
         b.push(if first { 0x10 } else { 0 });
         if first { b.extend(KEYFRAME); }
-        b.extend(&MARK[..2]);
-        b.extend(data);
+        for p in parts { b.extend(*p); }
         *seq += 1;
         let ext = ExtensionValues { mid: Some(mid), rid: Some(Rid::from("l")), ..Default::default() };
         if let Some(s) = self.rtc.direct_api().stream_tx(&ssrc) {
@@ -230,7 +246,34 @@ impl Media {
         }
     }
 }
-fn payload(p: &[u8]) -> Option<&[u8]> { let i = p.windows(3).take(48).position(|w| w == MARK)?; Some(&p[i + 2..]) }
+enum Piece<'a> { Whole(&'a [u8]), Part { id: u8, idx: u8, total: u8, data: &'a [u8] } }
+#[cfg(test)]
+fn payload(p: &[u8]) -> Option<&[u8]> { match piece(p)? { Piece::Whole(d) => Some(d), _ => None } }
+fn piece(p: &[u8]) -> Option<Piece<'_>> {
+    let head = &p[..p.len().min(48)];
+    if let Some(i) = head.windows(3).position(|w| w == MARK) { return Some(Piece::Whole(&p[i + 2..])); }
+    let i = head.windows(2).position(|w| w == PART)?;
+    let (f, id) = (*p.get(i + 2)?, *p.get(i + 3)?);
+    let (idx, total) = (f >> 4, f & 15);
+    if total < 2 || idx >= total { return None; }
+    Some(Piece::Part { id, idx, total, data: &p[i + 4..] })
+}
+/// Сборка порезанных пакетов. Потерян кусок — пропадает весь пакет, как и при обычной потере.
+#[derive(Default)]
+struct Joiner { open: Vec<(u8, Instant, Vec<Option<Vec<u8>>>)> }
+impl Joiner {
+    fn add(&mut self, now: Instant, id: u8, idx: u8, total: u8, data: &[u8]) -> Option<Vec<u8>> {
+        self.open.retain(|x| now - x.1 < Duration::from_secs(2));
+        let k = match self.open.iter().position(|x| x.0 == id && x.2.len() == total as usize) {
+            Some(k) => k,
+            None => { if self.open.len() >= 64 { self.open.remove(0); } self.open.push((id, now, vec![None; total as usize])); self.open.len() - 1 }
+        };
+        self.open[k].2[idx as usize] = Some(data.to_vec());
+        if self.open[k].2.iter().any(|x| x.is_none()) { return None; }
+        let (_, _, parts) = self.open.remove(k);
+        Some(parts.into_iter().flatten().flatten().collect())
+    }
+}
 
 fn capabilities() -> Value {
     json!({"capabilities": {"estimatedPerformanceIndex": 0, "audioMix": true, "consumerUpdate": true, "producerNotificationDataChannelVersion": 8, "producerCommandDataChannelVersion": 3, "consumerScreenDataChannelVersion": 1, "producerScreenDataChannelVersion": 1, "asrDataChannelVersion": 1, "animojiDataChannelVersion": 2, "animojiBackendRender": true, "onDemandTracks": true, "unifiedPlan": true, "singleSession": true, "videoTracksCount": 36, "red": true, "audioShare": true, "fastScreenShare": true, "videoSuspend": false, "simulcast": true, "simulcastNativeOrder": true, "consumerFastScreenShare": false, "consumerFastScreenShareQualityOnDemand": false, "transparentAudio": false}})
@@ -273,9 +316,9 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
     let mut m = open(&offer, note["sessionId"].as_str().unwrap_or(""))?;
     accept(sig, &offer, &mut m)?;
 
-    let mut st = State { people: people.into_iter().filter(|p| *p != sig.me).collect(), known: BTreeMap::new(), cmd_open: false, subscribe: false, connected: false, cseq: 0, got: 0, data: 0, sent: 0 };
+    let mut st = State { people: people.into_iter().filter(|p| *p != sig.me).collect(), known: BTreeMap::new(), cmd_open: false, subscribe: false, connected: false, cseq: 0, got: 0, data: 0, sent: 0, joiner: Joiner::default() };
     crate::trace!("видео: я {}, жду видео от {:?}", sig.me, st.people);
-    let mut vseq = 0u64;
+    let (mut vseq, mut part_id) = (0u64, 0u8);
     let (t0, mut stat_at, mut sig_at) = (Instant::now(), Instant::now(), Instant::now());
     let mut buf = vec![0u8; 2048];
     pipe.set_nonblocking(true).ok();
@@ -346,10 +389,10 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
         let ts = ((now - t0).as_micros() as u64 * 9 / 100) as u32;
         let mut batch: Vec<Vec<u8>> = vec![];
         while batch.len() < 32 { match pipe.recv(&mut buf) { Ok(0) => return Ok(()), Ok(n) => batch.push(buf[..n].to_vec()), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break, Err(_) => return Ok(()) } }
-        if st.connected { for (i, d) in batch.iter().enumerate() { m.write(now, ts, &mut vseq, i == 0, i + 1 == batch.len(), d); st.sent += 1; } }
+        if st.connected { for (i, d) in batch.iter().enumerate() { st.sent += m.send(now, ts, &mut vseq, &mut part_id, i == 0, i + 1 == batch.len(), d); } }
     }
 }
-struct State { people: HashSet<String>, known: BTreeMap<String, u8>, cmd_open: bool, subscribe: bool, connected: bool, cseq: i64, got: u32, data: u32, sent: u32 }
+struct State { people: HashSet<String>, known: BTreeMap<String, u8>, cmd_open: bool, subscribe: bool, connected: bool, cseq: i64, got: u32, data: u32, sent: u32, joiner: Joiner }
 impl State {
     /// Одно событие библиотеки; одинаково для обоих мест, где их забираем.
     fn event(&mut self, e: Event, m: &mut Media, pipe: &UnixDatagram, up: &mut dyn FnMut()) -> Result<(), String> {
@@ -374,7 +417,14 @@ impl State {
                 None => crate::trace!("видео: служебный кадр {} байт, начало {:02x?}", d.data.len(), &d.data[..d.data.len().min(24)]),
             },
             Event::ChannelData(d) => crate::trace!("видео: ответ на команду {} байт, начало {:02x?}", d.data.len(), &d.data[..d.data.len().min(24)]),
-            Event::RtpPacket(p) => { self.got += 1; if let Some(d) = payload(&p.payload) { self.data += 1; pipe.send(d).ok(); } }
+            Event::RtpPacket(p) => {
+                self.got += 1;
+                match piece(&p.payload) {
+                    Some(Piece::Whole(d)) => { self.data += 1; pipe.send(d).ok(); }
+                    Some(Piece::Part { id, idx, total, data }) => { self.data += 1; if let Some(d) = self.joiner.add(Instant::now(), id, idx, total, data) { pipe.send(&d).ok(); } }
+                    None => {}
+                }
+            }
             _ => {}
         }
         Ok(())
@@ -404,5 +454,19 @@ mod tests {
         p.extend(b"LC\x80abc");
         assert_eq!(payload(&p).unwrap(), b"\x80abc");
         assert!(payload(b"zz").is_none());
+    }
+    #[test]
+    fn joins_parts() {
+        let data: Vec<u8> = (0..1400u32).map(|i| i as u8).collect();
+        let n = data.len().div_ceil(CHUNK);
+        let size = data.len().div_ceil(n);
+        let mut pkts = vec![];
+        for (i, c) in data.chunks(size).enumerate() { let mut p = vec![0x10]; p.extend(KEYFRAME); p.extend([b'L', b'F', (i as u8) << 4 | n as u8, 7]); p.extend(c); pkts.push(p); }
+        let mut j = Joiner::default();
+        let now = Instant::now();
+        let mut out = None;
+        for p in pkts.iter().rev() { if let Some(Piece::Part { id, idx, total, data }) = piece(p) { out = j.add(now, id, idx, total, data).or(out); } }
+        assert_eq!(out.unwrap(), data);
+        assert!(j.open.is_empty());
     }
 }
