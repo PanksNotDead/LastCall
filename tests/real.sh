@@ -26,6 +26,7 @@ try() { # режим, номер попытки
   for s2 in $(seq 20); do ip netns exec cli ip link show lctest0 >/dev/null 2>&1 && break; sleep 0.5; done
   ip netns exec cli ip route replace 1.1.1.1/32 dev lctest0 || echo "  нет интерфейса lctest0"
   ip netns exec cli ip route replace $CF/32 dev lctest0
+  [ -n "$TMTU" ] && ip netns exec cli ip link set lctest0 mtu $TMTU
   # ICMP с машин GitHub наружу не ходит, поэтому проверяем по TCP: запросы к Cloudflare и скорость.
   n=0; for k in $(seq 10); do ip netns exec cli curl -s -m 5 -o /dev/null https://1.1.1.1/cdn-cgi/trace && n=$((n+1)); done
   dn=$(ip netns exec cli curl -s -m 25 -o /dev/null -w '%{speed_download}' --resolve speed.cloudflare.com:443:$CF "https://speed.cloudflare.com/__down?bytes=40000000" | awk '{printf "%.1f", $1*8/1e6}')
@@ -37,7 +38,7 @@ try() { # режим, номер попытки
 }
 mark() { cp $W/cli.log $W/cli-$1.log; echo "===== конец: $1" >> $W/srv.log; }
 case ${PLAN:-all} in
-  video) echo "Режим video"; try video 1; mark v1; try video 2; mark v2; show="v1";;
+  video) echo "Режим video"; try video 1; mark v1; TMTU=1000 try video 2; mark v2; TMTU=700 try video 3; mark v3; show="v1";;
   relay) echo "Режим relay"; LONG=150 try relay 1; mark r1; KILL9=1 try relay 2; mark r2; try relay 3; mark r3; show="r1";;
   auto) echo "Авто, призрак"; try relay 1; mark r1; KILL9=1 try relay 2; mark r2; try auto 3; mark a3; show="a3";;
   *) echo "Режим relay: два подключения подряд"; try relay 1; mark r1; try relay 2; mark r2
