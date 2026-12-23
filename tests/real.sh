@@ -24,9 +24,14 @@ try() { # режим, номер попытки
   if ! grep -q '"connected"' $W/cli.log; then echo "  ОШИБКА $1 #$2: не подключился за 60 с"; tail -n 8 $W/cli.log; bad=1; [ -z "$dumped" ] && { dumped=1; stacks; }; kill -9 $p; sleep 1; return; fi
   for s2 in $(seq 20); do ip netns exec cli ip link show lctest0 >/dev/null 2>&1 && break; sleep 0.5; done
   ip netns exec cli ip route replace 1.1.1.1/32 dev lctest0 || echo "  нет интерфейса lctest0"
+  ip netns exec cli timeout 12 tcpdump -l -n -c 12 -i lctest0 > $W/tc-cli.txt 2>&1 &
+  ip netns exec srv timeout 12 tcpdump -l -n -c 12 -i lc0 > $W/tc-lc0.txt 2>&1 &
+  ip netns exec srv timeout 12 tcpdump -l -n -c 12 -i eth0 icmp > $W/tc-eth.txt 2>&1 &
   n=0; for k in $(seq 30); do timeout 2 ip netns exec cli ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && n=$((n+1)); sleep 1; done
   v=$(timeout 20 ip netns exec cli curl -s -o /dev/null -w '%{speed_download}' --resolve speed.cloudflare.com:443:104.16.0.0 https://1.1.1.1/cdn-cgi/trace 2>/dev/null)
   [ $n -eq 0 ] && [ -z "$dumped" ] && { dumped=1; stacks; }
+  for t in cli lc0 eth; do echo "  tcpdump $t:"; sed 's/^/    /' $W/tc-$t.txt | head -8; done
+  ip netns exec cli ip addr show lctest0 | sed 's/^/    /'; ip netns exec cli ip route | sed 's/^/    /'
   echo "  $1 #$2: подключился за $s с, пинг через туннель $n/30"; [ $n -ge 20 ] || { bad=1; tail -n 8 $W/cli.log; }
   if [ -n "$KILL9" ]; then kill -9 $p; else kill $p; fi; sleep 4
 }
