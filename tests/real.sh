@@ -7,7 +7,7 @@ up=$(ip route show default | awk '{print $5; exit}'); sysctl -qw net.ipv4.ip_for
 iptables -t nat -A POSTROUTING -s 10.8.0.0/16 -o $up -j MASQUERADE; iptables -I FORWARD -s 10.8.0.0/16 -j ACCEPT; iptables -I FORWARD -d 10.8.0.0/16 -j ACCEPT
 i=1; for n in srv cli; do ip netns add $n; ip -n $n link set lo up; ip link add h$n type veth peer name eth0 netns $n
   ip addr add 10.8.$i.1/24 dev h$n; ip link set h$n up; ip -n $n addr add 10.8.$i.2/24 dev eth0; ip -n $n link set eth0 up; ip -n $n route add default via 10.8.$i.1
-  mkdir -p /etc/netns/$n; echo nameserver 1.1.1.1 > /etc/netns/$n/resolv.conf; i=$((i+1)); done
+  mkdir -p /etc/netns/$n; echo nameserver 8.8.8.8 > /etc/netns/$n/resolv.conf; i=$((i+1)); done
 # Напрямую из «телефона» до 1.1.1.1 нельзя: пинг может пройти только через туннель.
 ip netns exec cli iptables -I OUTPUT -o eth0 -d 1.1.1.1 -j DROP
 api() { ip netns exec srv python3 tests/api.py "$1"; }
