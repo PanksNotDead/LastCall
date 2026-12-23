@@ -2,7 +2,7 @@
 name: Проверка на VK
 on:
   workflow_dispatch:
-    inputs: { plan: { default: all } }
+    inputs: { plan: { default: all }, rust_log: { default: warn }, show: { default: '40' } }
 permissions: { contents: read }
 jobs:
   real:
@@ -12,5 +12,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq gdb
-      - run: CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_LTO=false cargo build --release -p lastcall-server -p lastcall-client
-      - run: sudo PLAN=${{ inputs.plan }} tests/real.sh
+      - run: CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_LTO=false cargo build --release -p lastcall-server -p lastcall-client --features lastcall-client/log
+      - run: sudo PLAN=${{ inputs.plan }} RUST_LOG='${{ inputs.rust_log }}' SHOW=${{ inputs.show }} tests/real.sh

@@ -2,6 +2,8 @@
 use lastcall::{Client, Config, Status};
 use std::time::Duration;
 fn main() {
+    #[cfg(feature = "log")]
+    tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::from_default_env()).with_writer(std::io::stderr).with_ansi(false).init();
     let a: Vec<String> = std::env::args().collect();
     if a.len() < 2 { eprintln!("lastcall-cli <ссылка> [auto|relay|video] [метка устройства]"); std::process::exit(2); }
     let key = std::env::var("LASTCALL_KEY").unwrap_or_else(|_| lastcall_core::hex(&lastcall_core::noise::keypair().0));

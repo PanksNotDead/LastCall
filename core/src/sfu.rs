@@ -268,6 +268,7 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
     };
     sig.call("change-media-settings", json!({"mediaSettings": {"isAudioEnabled": false, "isVideoEnabled": false, "isScreenSharingEnabled": false, "isFastScreenSharingEnabled": false, "isAudioSharingEnabled": false}}))?;
     let offer = note["description"].as_str().unwrap().to_string();
+    if crate::tracing() { let (h, secs) = sections(&offer); crate::trace!("видео: описание, заголовок {h:?}"); for x in secs.iter().filter(|x| x.kind() == "application" || x.lines.iter().any(|l| l.contains("mid:0") || l.contains("mid:1"))) { crate::trace!("видео: раздел {:?}", x.lines); } }
     let mut m = open(&offer, note["sessionId"].as_str().unwrap_or(""))?;
     accept(sig, &offer, &mut m)?;
 
