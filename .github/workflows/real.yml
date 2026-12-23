@@ -1,0 +1,13 @@
+# Запускается вручную: сервер и клиент на настоящем VK, по три подключения в каждом режиме.
+name: Проверка на VK
+on: { workflow_dispatch: }
+permissions: { contents: read }
+jobs:
+  real:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo build --release -p lastcall-server -p lastcall-client
+      - run: sudo tests/real.sh
