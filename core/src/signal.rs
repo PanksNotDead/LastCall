@@ -63,6 +63,7 @@ impl Signal {
     /// Команда: порядок полей важен — command, sequence, затем остальное.
     pub fn send(&mut self, command: &str, body: Value) -> i64 {
         self.seq += 1;
+        if std::env::var_os("LASTCALL_TRACE").is_some() { eprintln!(">> {command} {}", body.to_string().chars().take(200).collect::<String>()); }
         let mut m = Map::new();
         m.insert("command".into(), json!(command));
         m.insert("sequence".into(), json!(self.seq));
@@ -134,6 +135,7 @@ fn pump(mut ws: WebSocket<Stream>, orx: Receiver<Option<String>>, etx: Sender<Va
                 Ok(Message::Text(t)) => {
                     last = Instant::now();
                     if t.as_str() == "ping" { let _ = ws.send(Message::text("pong")); continue; }
+                    if std::env::var_os("LASTCALL_TRACE").is_some() { eprintln!("<< {}", t.chars().take(600).collect::<String>()); }
                     if let Ok(v) = serde_json::from_str(&t) { if etx.send(v).is_err() && !quit { return; } }
                 }
                 Ok(Message::Close(_)) => { let _ = ws.flush(); return; }
