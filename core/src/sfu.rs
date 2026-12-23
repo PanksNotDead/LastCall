@@ -222,14 +222,17 @@ impl Media {
         let _ = Direction::SendOnly;
     }
     /// Один наш пакет: целиком или кусками, если длинный. Возвращает, сколько пакетов видео ушло.
-    fn send(&mut self, now: Instant, ts: u32, seq: &mut u64, part_id: &mut u8, first: bool, last: bool, data: &[u8]) -> u32 {
-        if data.len() <= CHUNK { self.write(now, ts, seq, first, last, &[&MARK[..2], data]); return 1; }
+    /// Каждый пакет видео — отдельный полный ключевой кадр: видеосервер VK пропускает их надёжнее,
+    /// чем кадры из нескольких пакетов, у которых теряются продолжения.
+    fn send(&mut self, now: Instant, ts: &mut u32, seq: &mut u64, part_id: &mut u8, data: &[u8]) -> u32 {
+        if data.len() <= CHUNK { *ts = ts.wrapping_add(1); self.write(now, *ts, seq, true, true, &[&MARK[..2], data]); return 1; }
         let n = data.len().div_ceil(CHUNK).min(15);
         let size = data.len().div_ceil(n);
         *part_id = part_id.wrapping_add(1);
         for (i, c) in data.chunks(size).enumerate() {
             let head = [PART[0], PART[1], (i as u8) << 4 | n as u8, *part_id];
-            self.write(now, ts, seq, first && i == 0, last && i + 1 == n, &[&head, c]);
+            *ts = ts.wrapping_add(1);
+            self.write(now, *ts, seq, true, true, &[&head, c]);
         }
         n as u32
     }
@@ -318,7 +321,7 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
 
     let mut st = State { people: people.into_iter().filter(|p| *p != sig.me).collect(), known: BTreeMap::new(), cmd_open: false, subscribe: false, connected: false, cseq: 0, got: 0, data: 0, sent: 0, joiner: Joiner::default() };
     crate::trace!("видео: я {}, жду видео от {:?}", sig.me, st.people);
-    let (mut vseq, mut part_id) = (0u64, 0u8);
+    let (mut vseq, mut part_id, mut last_ts) = (0u64, 0u8, 0u32);
     let (t0, mut stat_at, mut sig_at) = (Instant::now(), Instant::now(), Instant::now());
     let mut buf = vec![0u8; 2048];
     pipe.set_nonblocking(true).ok();
@@ -386,10 +389,11 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
             }
         }
         // Пакеты цикла обмена: всё, что пришло разом, — один кадр.
-        let ts = ((now - t0).as_micros() as u64 * 9 / 100) as u32;
+        let mut ts = (((now - t0).as_micros() as u64 * 9 / 100) as u32).max(last_ts);
         let mut batch: Vec<Vec<u8>> = vec![];
         while batch.len() < 32 { match pipe.recv(&mut buf) { Ok(0) => return Ok(()), Ok(n) => batch.push(buf[..n].to_vec()), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break, Err(_) => return Ok(()) } }
-        if st.connected { for (i, d) in batch.iter().enumerate() { st.sent += m.send(now, ts, &mut vseq, &mut part_id, i == 0, i + 1 == batch.len(), d); } }
+        if st.connected { for d in &batch { st.sent += m.send(now, &mut ts, &mut vseq, &mut part_id, d); } }
+        last_ts = ts;
     }
 }
 struct State { people: HashSet<String>, known: BTreeMap<String, u8>, cmd_open: bool, subscribe: bool, connected: bool, cseq: i64, got: u32, data: u32, sent: u32, joiner: Joiner }
