@@ -33,4 +33,4 @@ echo "Режим video: два подключения подряд"; try video 1
 echo "Режим relay: клиент убит без выхода, сразу новое подключение"; KILL9=1 try relay 3; mark r3; try relay 4; mark r4
 echo "Через 4 минуты, когда VK уберёт призрака"; sleep 240; try relay 5; mark r5
 for f in v1 r4 r5; do echo "--- клиент $f"; grep -v '"traffic"' $W/cli-$f.log | cut -c1-300 | head -40; done
-echo "--- журнал сервера"; cut -c1-400 $W/srv.log | grep -v '"ping"\|"pong"' | head -150; exit $bad
+echo "--- журнал сервера"; cut -c1-300 $W/srv.log | grep -E '=====|transmitted|topology|hungup|participant-joined|"connection"|ретрансл|звонок|DTLS|видео' | head -200; exit $bad
