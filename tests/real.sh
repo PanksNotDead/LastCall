@@ -8,8 +8,9 @@ iptables -t nat -A POSTROUTING -s 10.8.0.0/16 -o $up -j MASQUERADE; iptables -I 
 i=1; for n in srv cli; do ip netns add $n; ip -n $n link set lo up; ip link add h$n type veth peer name eth0 netns $n
   ip addr add 10.8.$i.1/24 dev h$n; ip link set h$n up; ip -n $n addr add 10.8.$i.2/24 dev eth0; ip -n $n link set eth0 up; ip -n $n route add default via 10.8.$i.1
   mkdir -p /etc/netns/$n; echo nameserver 8.8.8.8 > /etc/netns/$n/resolv.conf; i=$((i+1)); done
-# Напрямую из «телефона» до 1.1.1.1 нельзя: пинг может пройти только через туннель.
-ip netns exec cli iptables -I OUTPUT -o eth0 -d 1.1.1.1 -j DROP
+# Напрямую из «телефона» до проверочных адресов нельзя: дойти можно только через туннель.
+CF=$(getent ahostsv4 speed.cloudflare.com | awk '{print $1; exit}')
+ip netns exec cli iptables -I OUTPUT -o eth0 -d 1.1.1.1 -j DROP; ip netns exec cli iptables -I OUTPUT -o eth0 -d $CF -j DROP
 api() { ip netns exec srv python3 tests/api.py "$1"; }
 ip netns exec srv env LASTCALL_TRACE=1 $BIN/lastcall-server run > $W/srv.log 2>&1 & sleep 2
 api '{"op":"user_add","name":"Тест","free":true}' >/dev/null
@@ -24,21 +25,21 @@ try() { # режим, номер попытки
   if ! grep -q '"connected"' $W/cli.log; then echo "  ОШИБКА $1 #$2: не подключился за 60 с"; tail -n 8 $W/cli.log; bad=1; [ -z "$dumped" ] && { dumped=1; stacks; }; kill -9 $p; sleep 1; return; fi
   for s2 in $(seq 20); do ip netns exec cli ip link show lctest0 >/dev/null 2>&1 && break; sleep 0.5; done
   ip netns exec cli ip route replace 1.1.1.1/32 dev lctest0 || echo "  нет интерфейса lctest0"
-  ip netns exec cli timeout 12 tcpdump -l -n -c 12 -i lctest0 > $W/tc-cli.txt 2>&1 &
-  ip netns exec srv timeout 12 tcpdump -l -n -c 12 -i lc0 > $W/tc-lc0.txt 2>&1 &
-  ip netns exec srv timeout 12 tcpdump -l -n -c 12 -i eth0 icmp > $W/tc-eth.txt 2>&1 &
-  n=0; for k in $(seq 30); do timeout 2 ip netns exec cli ping -c1 -W2 1.1.1.1 >/dev/null 2>&1 && n=$((n+1)); sleep 1; done
-  v=$(timeout 20 ip netns exec cli curl -s -o /dev/null -w '%{speed_download}' --resolve speed.cloudflare.com:443:104.16.0.0 https://1.1.1.1/cdn-cgi/trace 2>/dev/null)
-  [ $n -eq 0 ] && [ -z "$dumped" ] && { dumped=1; stacks; }
-  for t in cli lc0 eth; do echo "  tcpdump $t:"; sed 's/^/    /' $W/tc-$t.txt | head -8; done
-  ip netns exec cli ip addr show lctest0 | sed 's/^/    /'; ip netns exec cli ip route | sed 's/^/    /'
-  echo "  $1 #$2: подключился за $s с, пинг через туннель $n/30"; [ $n -ge 20 ] || { bad=1; tail -n 8 $W/cli.log; }
+  ip netns exec cli ip route replace $CF/32 dev lctest0
+  # ICMP с машин GitHub наружу не ходит, поэтому проверяем по TCP: запросы к Cloudflare и скорость.
+  n=0; for k in $(seq 10); do ip netns exec cli curl -s -m 5 -o /dev/null https://1.1.1.1/cdn-cgi/trace && n=$((n+1)); done
+  dn=$(ip netns exec cli curl -s -m 25 -o /dev/null -w '%{speed_download}' --resolve speed.cloudflare.com:443:$CF "https://speed.cloudflare.com/__down?bytes=40000000" | awk '{printf "%.1f", $1*8/1e6}')
+  upf=$W/up.bin; [ -f $upf ] || head -c 15000000 /dev/urandom > $upf
+  upv=$(ip netns exec cli curl -s -m 25 -o /dev/null -w '%{speed_upload}' --resolve speed.cloudflare.com:443:$CF -T $upf "https://speed.cloudflare.com/__up" | awk '{printf "%.1f", $1*8/1e6}')
+  echo "  $1 #$2: подключился за $s с, запросов через туннель $n/10, вниз $dn Мбит/с, вверх $upv Мбит/с"; [ $n -ge 8 ] || { bad=1; tail -n 8 $W/cli.log; }
+  if [ -n "$LONG" ]; then sleep $LONG; n=0; for k in $(seq 10); do ip netns exec cli curl -s -m 5 -o /dev/null https://1.1.1.1/cdn-cgi/trace && n=$((n+1)); done; echo "  через $LONG с: запросов $n/10"; [ $n -ge 8 ] || bad=1; fi
   if [ -n "$KILL9" ]; then kill -9 $p; else kill $p; fi; sleep 4
 }
 mark() { cp $W/cli.log $W/cli-$1.log; echo "===== конец: $1" >> $W/srv.log; }
 case ${PLAN:-all} in
   video) echo "Режим video"; try video 1; mark v1; try video 2; mark v2; show="v1";;
-  relay) echo "Режим relay"; try relay 1; mark r1; try relay 2; mark r2; show="r1 r2";;
+  relay) echo "Режим relay"; LONG=150 try relay 1; mark r1; KILL9=1 try relay 2; mark r2; try relay 3; mark r3; show="r1";;
+  auto) echo "Авто, призрак"; try relay 1; mark r1; KILL9=1 try relay 2; mark r2; try auto 3; mark a3; show="a3";;
   *) echo "Режим relay: два подключения подряд"; try relay 1; mark r1; try relay 2; mark r2
      echo "Режим video"; try video 1; mark v1; try video 2; mark v2
      echo "Режим relay: клиент убит без выхода, сразу новое подключение"; KILL9=1 try relay 3; mark r3; try relay 4; mark r4; show="r1 v1 r4";;

@@ -224,7 +224,9 @@ impl Control {
         self.h.send(Cmd::Bind { group: g, pairs });
         self.wait(8, "ретрансляторы VK не соединились", |_, x| match x { In::Engine(Event::Ready { group }) if group == g => Some(Ok(())), In::Engine(Event::GroupDead { group, why }) if group == g => Some(Err(why)), _ => None })?;
         let w = self.handshake(g)?;
-        self.sig = Some(s);
+        // Адреса обменяны, ретрансляторы работают и без нас в звонке. Выходим сразу: если телефон потом
+        // потеряет сеть, в звонке не останется «призрака», из-за которого VK переводит звонок на видеосервер.
+        drop(s);
         Ok(w)
     }
     fn allocate(&mut self, c: &Creds, count: usize) -> Result<(u64, Vec<SocketAddr>), Fail> {
