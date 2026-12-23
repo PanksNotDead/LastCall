@@ -9,5 +9,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal && rustup default stable
-      - run: cargo build --release -p lastcall-server -p lastcall-client
+      - run: sudo apt-get install -y gdb >/dev/null
+      - run: CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_LTO=false cargo build --release -p lastcall-server -p lastcall-client
       - run: sudo tests/real.sh
