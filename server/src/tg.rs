@@ -56,7 +56,7 @@ pub fn poll(app: Arc<App>) {
         if t.is_empty() { app.tg.name.lock().unwrap().clear(); std::thread::sleep(Duration::from_secs(5)); continue; }
         if t != token {
             match call(&app, "getMe", json!({}), 20) {
-                Ok(v) => { *app.tg.name.lock().unwrap() = v["username"].as_str().unwrap_or("").into(); token = t; offset = 0; }
+                Ok(v) => { *app.tg.name.lock().unwrap() = v["username"].as_str().unwrap_or("").into(); token = t; offset = 0; commands(&app); }
                 Err(e) => { app.tg.name.lock().unwrap().clear(); app.trouble(e); std::thread::sleep(Duration::from_secs(15)); continue; }
             }
         }
@@ -103,6 +103,7 @@ fn update(app: &Arc<App>, u: &Value) {
                 d.add_admin(chat).ok();
                 d.set("admin_code", &lastcall_core::hex(&lastcall_core::random::<8>())).ok();
                 drop(d);
+                commands(app);
                 return say(app, chat, "Вы владелец. Сюда будут приходить оплаты на проверку.\n\nЧтобы клиенты могли скачать приложение, пришлите мне файл APK.", vec![]);
             }
         }
@@ -124,7 +125,19 @@ fn update(app: &Arc<App>, u: &Value) {
                 }
             }
         };
-        return home(app, &me, 0);
+        let cmd = text.split(['@', ' ']).next().unwrap_or("");
+        let admin = app.db.lock().unwrap().admins().contains(&chat);
+        let r = match cmd {
+            "/buy" => press(app, chat, 0, "buy"),
+            "/connect" => press(app, chat, 0, "dev"),
+            "/app" => if app.db.lock().unwrap().get("apk").is_empty() { Err("Приложение пока не загружено. Напишите в поддержку".into()) } else { press(app, chat, 0, "apk") },
+            "/invite" => press(app, chat, 0, "ref"),
+            "/help" => { help(app, chat); Ok(()) }
+            "/pending" if admin => { pending(app, chat); Ok(()) }
+            _ => { home(app, &me, 0); Ok(()) }
+        };
+        if let Err(e) = r { say(app, chat, &esc(&e), vec![vec![b("Меню", "home")]]); }
+        return;
     }
     if let Some(q) = u.get("callback_query") {
         let chat = q["from"]["id"].as_i64().unwrap_or(0);
@@ -270,6 +283,31 @@ fn press(app: &Arc<App>, chat: i64, msg: i64, data: &str) -> Result<(), String> 
         _ => return Err("Кнопка устарела, нажмите /start".into()),
     }
     Ok(())
+}
+
+/// Команды в меню Telegram (кнопка слева от поля ввода и подсказки после «/»).
+fn commands(app: &App) {
+    let list = |v: &[(&str, &str)]| json!(v.iter().map(|(c, d)| json!({"command": c, "description": d})).collect::<Vec<_>>());
+    let base = [("start", "Главное меню"), ("buy", "Купить или продлить"), ("connect", "Подключить телефон"), ("app", "Скачать приложение"), ("invite", "Пригласить друга"), ("help", "Помощь и поддержка")];
+    if let Err(e) = call(app, "setMyCommands", json!({"commands": list(&base)}), 20) { app.trouble(e); }
+    call(app, "setChatMenuButton", json!({"menu_button": {"type": "commands"}}), 20).ok();
+    let mut own = base.to_vec();
+    own.push(("pending", "Оплаты на проверке"));
+    let admins = app.db.lock().unwrap().admins();
+    for a in admins { call(app, "setMyCommands", json!({"commands": list(&own), "scope": {"type": "chat", "chat_id": a}}), 20).ok(); }
+}
+fn help(app: &App, chat: i64) {
+    let support = app.db.lock().unwrap().get("support");
+    let mut t = "Как подключиться:\n1. /app — скачайте и установите приложение LastCall.\n2. /buy — оформите подписку, или попробуйте бесплатно в /start.\n3. /connect — получите ссылку и вставьте её в приложение.\n4. Нажмите в приложении «Подключить».".to_string();
+    let mut k: Keys = vec![];
+    if let Some(s) = support.strip_prefix('@') { t += "\n\nНе получается? Напишите в поддержку."; k.push(vec![b("Поддержка", format!("https://t.me/{s}"))]); }
+    k.push(vec![b("Меню", "home")]);
+    say(app, chat, &t, k);
+}
+fn pending(app: &App, chat: i64) {
+    let list = app.db.lock().unwrap().payments(Some("claimed"), 50).unwrap_or_default();
+    if list.is_empty() { return say(app, chat, "Оплат на проверке нет.", vec![]); }
+    for p in list { if let Ok(u) = { let r = app.db.lock().unwrap().user(p.user); r } { say(app, chat, &request(app, &p, &u, ""), ask(p.id)); } }
 }
 
 fn ask(id: i64) -> Keys { vec![vec![b("Подтвердить", format!("ok:{id}")), b("Не пришло", format!("no:{id}"))]] }
