@@ -84,6 +84,7 @@ fn events(app: Arc<App>, rx: Receiver<Event>) {
     let mut counted: HashMap<u32, (u64, u64)> = HashMap::new();
     let mut flush = Instant::now();
     let mut budget = (Instant::now(), 0);
+    let grown: Arc<Mutex<VecDeque<(std::net::SocketAddr, Option<Vec<u8>>)>>> = Default::default();
     while let Ok(ev) = rx.recv() {
         match ev {
             Event::Init { group, link, pkt } => {
@@ -106,18 +107,27 @@ fn events(app: Arc<App>, rx: Receiver<Event>) {
                 recent.push_back((pkt, out));
                 while recent.len() > 64 { recent.pop_front(); }
             }
-            Event::Ctrl { sid, data, .. } => {
+            Event::Ctrl { sid, device, data } => {
                 // Телефону мало каналов: открываем ещё, ответ идёт внутри туннеля.
+                // Под нагрузкой пакеты теряются, поэтому телефон повторяет просьбу: на повтор отвечаем тем же, каналы второй раз не открываем.
                 let peers = rooms::peers(&data);
-                if peers.is_empty() { continue; }
-                let a = app.clone();
+                let Some(key) = peers.first().copied() else { continue };
+                let mut g = grown.lock().unwrap();
+                match g.iter().find(|x: &&(std::net::SocketAddr, Option<Vec<u8>>)| x.0 == key) {
+                    Some((_, Some(r))) => { app.engine.send(Cmd::Ctrl { sid, data: r.clone() }); continue; }
+                    Some((_, None)) => continue,
+                    None => { g.push_back((key, None)); while g.len() > 64 { g.pop_front(); } }
+                }
+                drop(g);
+                let (a, gr) = (app.clone(), grown.clone());
                 std::thread::spawn(move || {
-                    if a.online.lock().unwrap().iter().find(|s| s.sid == sid).is_some_and(|s| s.links >= 48) { return; }
-                    let dev = a.online.lock().unwrap().iter().find(|s| s.sid == sid).map(|s| s.device);
-                    let Some(room) = dev.and_then(|d| a.db.lock().unwrap().device(d).ok()).map(|d| d.room_v) else { return };
-                    let Ok(j) = a.vk_join(&room) else { return };
+                    let reply = |r: Vec<u8>| { for x in gr.lock().unwrap().iter_mut() { if x.0 == key { x.1 = Some(r.clone()); } } a.engine.send(Cmd::Ctrl { sid, data: r }); };
+                    if a.online.lock().unwrap().iter().find(|s| s.sid == sid).is_some_and(|s| s.links >= 48) { return reply(br#"{"r":[]}"#.to_vec()); }
+                    let room = a.db.lock().unwrap().device(device).map(|d| d.room_v).unwrap_or_default();
+                    let j = match a.vk_join(&room) { Ok(j) => j, Err(e) => { a.trouble(format!("новые каналы для устройства {device}: {e}")); return reply(br#"{"r":[]}"#.to_vec()); } };
                     let (_, pairs) = a.relays(&j.turn, peers);
-                    a.engine.send(Cmd::Ctrl { sid, data: serde_json::json!({"r": pairs}).to_string().into_bytes() });
+                    if pairs.is_empty() { a.trouble(format!("новые каналы для устройства {device}: ретранслятор не ответил")); }
+                    reply(serde_json::json!({"r": pairs}).to_string().into_bytes());
                 });
             }
             Event::Stats(v) => {

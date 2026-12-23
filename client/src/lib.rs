@@ -288,6 +288,8 @@ impl Control {
         let mut calm = Instant::now();
         // Новая партия каналов: сначала получаем доступ, потом адреса сервера.
         let mut growing: Option<(u64, Instant)> = None;
+        // Просьба о каналах и когда её последний раз отправили: под нагрузкой она или ответ теряются.
+        let mut asked: Option<(Vec<u8>, Instant, u32)> = None;
         let mut joining = false;
         let mut grow_after = Instant::now();
         let mut silent = 0;
@@ -309,7 +311,7 @@ impl Control {
                     let v: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
                     if v["bye"] == true { return Err(Fail::Denied("expired".into())); }
                     if let Ok(w) = serde_json::from_value::<Welcome>(v["welcome"].clone()) { self.learn(&w); self.say(Status::Update { w }); }
-                    if v["r"].is_array() { if let Some((g, _)) = growing.take() { self.h.send(Cmd::Bind { group: g, pairs: pairs(&v) }); } }
+                    if v["r"].is_array() { if let Some((g, _)) = growing.take() { asked = None; let p = pairs(&v); if p.is_empty() { self.h.send(Cmd::Drop { group: g }); self.groups.retain(|x| *x != g); grow_after = Instant::now() + Duration::from_secs(60); } else { self.h.send(Cmd::Bind { group: g, pairs: p }); } } }
                 }
                 In::Joined((r, a)) if joining => {
                     joining = false;
@@ -329,7 +331,9 @@ impl Control {
                 }
                 In::Engine(Event::Relayed { group, addrs }) if growing.is_some_and(|g| g.0 == group) => {
                     let own: Vec<SocketAddr> = addrs.iter().map(|a| a.1).collect();
-                    self.h.send(Cmd::Ctrl { sid: self.sid, data: json!({"r": own}).to_string().into_bytes() });
+                    let d = json!({"r": own}).to_string().into_bytes();
+                    self.h.send(Cmd::Ctrl { sid: self.sid, data: d.clone() });
+                    asked = Some((d, Instant::now(), 1));
                 }
                 In::Engine(Event::Stats(v)) => {
                     let Some(s) = v.into_iter().find(|s| s.sid == self.sid) else { continue };
@@ -345,7 +349,8 @@ impl Control {
                     let load = (s.rx - self.last.rx.min(s.rx)) as f64 * 8.0 / (s.links.max(1) as f64 * 1_000_000.0);
                     busy = if s.busy || load > 0.6 { busy + 1 } else { 0 };
                     self.last = s.clone();
-                    if let Some((g, at)) = growing { if at.elapsed() > Duration::from_secs(25) { growing = None; self.h.send(Cmd::Drop { group: g }); self.groups.retain(|x| *x != g); grow_after = Instant::now() + Duration::from_secs(60); } }
+                    if let Some((d, at, n)) = asked.as_mut() { if growing.is_some() && at.elapsed() > Duration::from_millis(1500) && *n < 12 { self.h.send(Cmd::Ctrl { sid: self.sid, data: d.clone() }); (*at, *n) = (Instant::now(), *n + 1); } }
+                    if let Some((g, at)) = growing { if at.elapsed() > Duration::from_secs(25) { asked = None; growing = None; self.h.send(Cmd::Drop { group: g }); self.groups.retain(|x| *x != g); grow_after = Instant::now() + Duration::from_secs(60); } }
                     if video { continue; }
                     let renew = self.creds.as_ref().is_some_and(|c| c.1 - 900 < (unix_ms() / 1000) as i64);
                     if renew && self.groups.len() == 1 && !joining && growing.is_none() { return Err(Fail::Retry("обновляем доступ к звонку".into())); }
