@@ -239,6 +239,7 @@ fn accept(sig: &mut Signal, offer: &str, m: &mut Media) -> Result<(), String> {
     let mut ssrcs: Vec<&str> = vec![];
     for l in offer.lines().filter_map(|l| l.strip_prefix("a=ssrc:")?.split(' ').next()) { if !ssrcs.contains(&l) { ssrcs.push(l); } }
     let a = answer(offer, &mut m.me)?;
+    if crate::tracing() { let mut on = false; for l in a.lines() { if l.starts_with("m=") { on = l.starts_with("m=application"); } if on { crate::trace!("видео: наш ответ | {l}"); } } }
     sig.call("accept-producer", json!({"description": a, "sessionId": m.session, "ssrcs": ssrcs})).map(|_| ())
 }
 
@@ -268,7 +269,7 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
     };
     sig.call("change-media-settings", json!({"mediaSettings": {"isAudioEnabled": false, "isVideoEnabled": false, "isScreenSharingEnabled": false, "isFastScreenSharingEnabled": false, "isAudioSharingEnabled": false}}))?;
     let offer = note["description"].as_str().unwrap().to_string();
-    if crate::tracing() { let (h, secs) = sections(&offer); crate::trace!("видео: описание, заголовок {h:?}"); for x in secs.iter().filter(|x| x.kind() == "application" || x.lines.iter().any(|l| l.contains("mid:0") || l.contains("mid:1"))) { crate::trace!("видео: раздел {:?}", x.lines); } }
+    if crate::tracing() { let (h, secs) = sections(&offer); crate::trace!("видео: описание, заголовок {h:?}"); for x in secs.iter().filter(|x| x.kind() == "application") { for l in x.lines.iter().filter(|l| !l.starts_with("a=candidate")) { crate::trace!("видео: данные | {l}"); } } }
     let mut m = open(&offer, note["sessionId"].as_str().unwrap_or(""))?;
     accept(sig, &offer, &mut m)?;
 

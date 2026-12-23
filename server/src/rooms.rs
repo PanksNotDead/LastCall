@@ -96,11 +96,20 @@ fn visit(app: &Arc<App>, device: i64, video: bool, stop: &AtomicBool) -> Result<
     app.set_room_state(device, video, true);
     if video { return video_room(app, device, sig, hello, stop); }
 
+    // Когда в звонке побывали трое (например, «призрак» отвалившегося телефона), VK насовсем переводит его на видеосервер,
+    // и сообщения между участниками больше не доходят. Такой звонок для режима В бесполезен: заводим новый.
+    let fresh = |why: &str| -> Result<(), String> {
+        app.db.lock().unwrap().set_room(device, false, "")?;
+        app.trouble(format!("звонок устройства {device} {why}, создаём новый"));
+        Ok(())
+    };
+    if hello["conversation"]["topology"] == "SERVER" { return fresh("уже на видеосервере"); }
     let mut creds = (join.turn, join.expires);
     let mut groups: VecDeque<u64> = VecDeque::new();
     while !stop.load(Ordering::Relaxed) {
         let Some(v) = sig.next(Duration::from_secs(2))? else { continue };
         if v["notification"] == "closed-conversation" { return Err("звонок закрыт".into()); }
+        if v["notification"] == "topology-changed" && v["topology"] == "SERVER" { return fresh("перешёл на видеосервер"); }
         let Some((from, text)) = signal::whispered(&v) else { continue };
         let Some((note, req)) = B64.decode(text).ok().and_then(|m| Note::read(&app.private, &m).ok()) else { continue };
         let peers = peers(&req);
