@@ -124,7 +124,8 @@ fn events(app: Arc<App>, rx: Receiver<Event>) {
                 std::thread::spawn(move || {
                     let reply = |r: Vec<u8>| { for x in gr.lock().unwrap().iter_mut() { if x.0 == key { x.1 = Some(r.clone()); } } a.engine.send(Cmd::Ctrl { sid, data: r }); };
                     if a.online.lock().unwrap().iter().find(|s| s.sid == sid).is_some_and(|s| s.links >= 48) { return reply(br#"{"r":[]}"#.to_vec()); }
-                    let room = a.db.lock().unwrap().device(device).map(|d| d.room_v).unwrap_or_default();
+                    // Доступ берём во втором (видео) звонке: лишний участник в первом увёл бы его на видеосервер.
+                    let room = a.db.lock().unwrap().device(device).map(|d| if d.room_b.is_empty() { d.room_v } else { d.room_b }).unwrap_or_default();
                     let j = match a.vk_join(&room) { Ok(j) => j, Err(e) => { a.trouble(format!("новые каналы для устройства {device}: {e}")); return reply(br#"{"r":[]}"#.to_vec()); } };
                     let (_, pairs) = a.relays(&j.turn, peers);
                     if pairs.is_empty() { a.trouble(format!("новые каналы для устройства {device}: ретранслятор не ответил")); }

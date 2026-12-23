@@ -523,6 +523,13 @@ impl Engine {
         }
     }
     fn stats(&mut self, now: Instant) {
+        static TICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if crate::tracing() && TICK.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 5 == 0 {
+            for (sid, s) in &self.sessions {
+                let ls: Vec<String> = self.links.iter().flatten().filter(|l| l.sid == *sid).map(|l| format!("{}:{}к/с rtt{}мс без_ответа{} тишина{}мс{}", l.slot, (l.pace.rate / 1000.0) as u32, (l.pace.srtt * 1000.0) as u32, l.pace.unanswered, (now - l.last_rx).as_millis(), if l.suspect(now) { " подозр" } else { "" })).collect();
+                crate::trace!("сеанс {sid}: rx {} tx {} выброшено {} каналы [{}]", s.rx, s.tx, s.queue.dropped, ls.join(", "));
+            }
+        }
         let v: Vec<Stat> = self.sessions.iter().filter(|(_, s)| s.retired.is_none() && s.confirmed).map(|(sid, s)| {
             let ls: Vec<&Link> = self.links.iter().flatten().filter(|l| l.sid == *sid && l.usable()).collect();
             Stat { sid: *sid, device: s.device, group: ls.first().map_or(s.group, |l| l.group), rx: s.rx, tx: s.tx, links: ls.len(), idle: (now - s.seen).as_secs(), rate: ls.iter().map(|l| l.pace.rate * 8.0).sum::<f64>() as u64, rtt_ms: (ls.iter().map(|l| l.pace.srtt).fold(9.0, f64::min) * 1000.0) as u32, busy: now - s.busy_at < Duration::from_secs(1), dropped: s.queue.dropped }

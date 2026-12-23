@@ -359,7 +359,8 @@ impl Control {
                     if busy >= 2 && s.links + BATCH <= MAX_LINKS && growing.is_none() && !joining && Instant::now() > grow_after {
                         joining = true;
                         busy = 0;
-                        let (t, room, acct) = (self.tx.clone(), self.calls[0].clone(), self.cfg.vk.clone());
+                        // Доступ к ретрансляторам — из второго (видео) звонка: третий участник в первом увёл бы его на видеосервер.
+                        let (t, room, acct) = (self.tx.clone(), self.calls[1].clone(), self.cfg.vk.clone());
                         std::thread::spawn(move || { t.send(In::Joined(join_room(&room, acct))).ok(); });
                     }
                     // Тишина: лишние каналы закрываем, чтобы не будить модем.

@@ -105,6 +105,9 @@ fn visit(app: &Arc<App>, device: i64, video: bool, stop: &AtomicBool) -> Result<
     };
     if hello["conversation"]["topology"] == "SERVER" { return fresh("уже на видеосервере"); }
     let mut creds = (join.turn, join.expires);
+    // Каждый вход в звонок через API — ещё один участник, а с третьим участником VK уводит звонок на видеосервер.
+    // Поэтому дополнительные доступы к ретрансляторам берём во втором (видео) звонке: там видеосервер и так нужен.
+    let spare = || { let d = app.db.lock().unwrap().device(device).ok(); d.map(|d| d.room_b).filter(|r| !r.is_empty()).unwrap_or_else(|| room.clone()) };
     let mut groups: VecDeque<u64> = VecDeque::new();
     while !stop.load(Ordering::Relaxed) {
         let Some(v) = sig.next(Duration::from_secs(2))? else { continue };
@@ -114,11 +117,11 @@ fn visit(app: &Arc<App>, device: i64, video: bool, stop: &AtomicBool) -> Result<
         let Some((note, req)) = B64.decode(text).ok().and_then(|m| Note::read(&app.private, &m).ok()) else { continue };
         let peers = peers(&req);
         if peers.is_empty() { continue; }
-        if creds.1 - 1800 < crate::time::now() { let j = app.vk_join(&room).map_err(|e| e.to_string())?; creds = (j.turn, j.expires); }
+        if creds.1 - 1800 < crate::time::now() { let j = app.vk_join(&spare()).map_err(|e| e.to_string())?; creds = (j.turn, j.expires); }
         let (group, mut pairs) = app.relays(&creds.0, peers.clone());
         if pairs.is_empty() {
             // Доступ исчерпал число выделений — берём новый.
-            if let Ok(j) = app.vk_join(&room) { creds = (j.turn, j.expires); pairs = app.relays(&creds.0, peers).1; }
+            if let Ok(j) = app.vk_join(&spare()) { creds = (j.turn, j.expires); pairs = app.relays(&creds.0, peers).1; }
         }
         groups.push_back(group);
         while groups.len() > 3 { groups.pop_front(); }
