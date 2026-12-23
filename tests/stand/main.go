@@ -103,7 +103,7 @@ func bundle(r *room, link bool) m {
 	r.people[id] = &person{id: id, room: r, want: map[int64]bool{}}
 	user := fmt.Sprintf("%d:%d", time.Now().Unix()+28800, id)
 	v := m{"id": rnd(16), "token": rnd(8), "client_type": "VK_TEAMS", "device_idx": 0,
-		"endpoint":    fmt.Sprintf("ws://%s:8080/ws2?externalUserId=x&token=t&peerId=%d", *ip, id),
+		"endpoint":    fmt.Sprintf("ws://%s:8080/ws2?externalUserId=x&token=t&peerId=%d", *ip, id+peerOff),
 		"turn_server": m{"urls": []string{fmt.Sprintf("turn:%s:19302", *ip), fmt.Sprintf("turn:%s:19302?transport=tcp", *ip)}, "username": user, "credential": "pw-" + user}}
 	if link {
 		v["join_link"] = "https://calls.myteam.mail.ru/join/" + r.hash
@@ -164,6 +164,7 @@ func fb(w http.ResponseWriter, q *http.Request) {
 
 func ws(w http.ResponseWriter, q *http.Request) {
 	id, _ := strconv.ParseInt(q.URL.Query().Get("peerId"), 10, 64)
+	id -= peerOff
 	if ct := q.URL.Query().Get("clientType"); ct != "VK_TEAMS" && ct != "VK" {
 		http.Error(w, "clientType", 400)
 		return
@@ -188,9 +189,9 @@ func ws(w http.ResponseWriter, q *http.Request) {
 	r := p.room
 	ps := []m{}
 	for _, x := range r.others(p) {
-		ps = append(ps, m{"id": x.id, "state": "ACCEPTED"})
+		ps = append(ps, m{"id": x.id, "peerId": m{"id": x.id + peerOff}, "state": "ACCEPTED"})
 	}
-	ps = append(ps, m{"id": id, "state": "ACCEPTED"})
+	ps = append(ps, m{"id": id, "peerId": m{"id": id + peerOff}, "state": "ACCEPTED"})
 	flip := len(ps) > 2 && r.topology == "DIRECT"
 	top := r.topology
 	if flip {
@@ -246,7 +247,7 @@ func ws(w http.ResponseWriter, q *http.Request) {
 			x := r.people[v.ParticipantId]
 			mu.Unlock()
 			if x != nil {
-				x.send(m{"type": "notification", "notification": "transmitted-data", "participantId": id, "peerId": m{"id": id}, "data": v.Data})
+				x.send(m{"type": "notification", "notification": "transmitted-data", "participantId": id, "peerId": m{"id": id + peerOff}, "data": v.Data})
 			}
 			p.send(ack)
 		case "allocate-consumer":
@@ -410,6 +411,9 @@ func (gen) AllocatePacketConn(network string, _ int) (net.PacketConn, net.Addr, 
 	return &limited{PacketConn: c}, c.LocalAddr(), nil
 }
 func (gen) AllocateConn(string, int) (net.Conn, net.Addr, error) { return nil, nil, fmt.Errorf("нет") }
+
+// Как в VK: номер соединения в адресе сигналинга не совпадает с номером участника звонка.
+const peerOff = 7000000000
 
 func main() {
 	flag.Parse()

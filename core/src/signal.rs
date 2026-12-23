@@ -88,7 +88,14 @@ impl Signal {
     pub fn next(&mut self, wait: Duration) -> Result<Option<Value>, String> {
         if let Some(v) = self.held.pop_front() { return Ok(Some(v)); }
         match self.events.recv_timeout(wait) {
-            Ok(v) => Ok(Some(v)),
+            Ok(v) => {
+                // В адресе сигналинга — номер соединения (peerId), а участники звонка называются другими номерами.
+                // Узнаём свой номер участника, иначе примем себя за собеседника.
+                if v["notification"] == "connection" {
+                    if let Some(p) = v["conversation"]["participants"].as_array().into_iter().flatten().find(|p| id(&p["peerId"]["id"]).as_deref() == Some(self.me.as_str())).and_then(|p| id(&p["id"])) { self.me = p; }
+                }
+                Ok(Some(v))
+            }
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err("звонок прерван".into()),
         }
@@ -115,7 +122,7 @@ pub fn whispered(v: &Value) -> Option<(String, &str)> {
 pub fn id(v: &Value) -> Option<String> { match v { Value::Number(n) => Some(n.to_string()), Value::String(s) if !s.is_empty() => Some(s.clone()), _ => None } }
 /// Остальные участники из уведомления о входе.
 pub fn others(v: &Value, me: &str) -> Vec<String> {
-    v["conversation"]["participants"].as_array().into_iter().flatten().filter(|p| p["state"] != "HUNGUP" && p["state"] != "REJECTED").filter_map(|p| id(&p["id"])).filter(|p| p != me).collect()
+    v["conversation"]["participants"].as_array().into_iter().flatten().filter(|p| p["state"] != "HUNGUP" && p["state"] != "REJECTED").filter(|p| id(&p["peerId"]["id"]).as_deref() != Some(me)).filter_map(|p| id(&p["id"])).filter(|p| p != me).collect()
 }
 
 fn pump(mut ws: WebSocket<Stream>, orx: Receiver<Option<String>>, etx: Sender<Value>, w: Arc<Waker>) {

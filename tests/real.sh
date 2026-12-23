@@ -25,8 +25,12 @@ try() { # режим, номер попытки
   v=$(timeout 20 ip netns exec cli curl -s -o /dev/null -w '%{speed_download}' --resolve speed.cloudflare.com:443:104.16.0.0 https://1.1.1.1/cdn-cgi/trace 2>/dev/null)
   [ $n -eq 0 ] && [ -z "$dumped" ] && { dumped=1; stacks; }
   echo "  $1 #$2: подключился за $s с, пинг через туннель $n/30"; [ $n -ge 20 ] || { bad=1; tail -n 8 $W/cli.log; }
-  kill $p; sleep 3
+  if [ -n "$KILL9" ]; then kill -9 $p; else kill $p; fi; sleep 4
 }
-for m in relay video; do echo "Режим $m"; for k in 1 2; do try $m $k; cp $W/cli.log $W/cli-$m-$k.log; : > $W/mark; echo "===== конец попытки $m $k" >> $W/srv.log; done; done
-for f in $W/cli-relay-1.log $W/cli-relay-2.log; do echo "--- $f"; grep -v '"traffic"' $f | cut -c1-400 | head -60; done
+mark() { cp $W/cli.log $W/cli-$1.log; echo "===== конец: $1" >> $W/srv.log; }
+echo "Режим relay: два подключения подряд, выход по правилам"; try relay 1; mark r1; try relay 2; mark r2
+echo "Режим video: два подключения подряд"; try video 1; mark v1; try video 2; mark v2
+echo "Режим relay: клиент убит без выхода, сразу новое подключение"; KILL9=1 try relay 3; mark r3; try relay 4; mark r4
+echo "Через 4 минуты, когда VK уберёт призрака"; sleep 240; try relay 5; mark r5
+for f in v1 r4 r5; do echo "--- клиент $f"; grep -v '"traffic"' $W/cli-$f.log | cut -c1-300 | head -40; done
 echo "--- журнал сервера"; cut -c1-400 $W/srv.log | grep -v '"ping"\|"pong"' | head -150; exit $bad
