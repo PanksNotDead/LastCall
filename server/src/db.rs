@@ -243,6 +243,7 @@ impl Db {
         self.tx(|d| {
             let u = d.user(id)?;
             if u.free { return Err("У вас бессрочный доступ, платить не нужно".into()); }
+            if u.until > now() && devices < u.devices { return Err(format!("Пока подписка действует, устройств можно оставить столько же ({}) или добавить. Меньше — после окончания срока", u.devices)); }
             if d.c.query_row("SELECT EXISTS(SELECT 1 FROM payments WHERE user=? AND status='claimed')", [id], |r| r.get(0)).map_err(e)? { return Err("Прошлая оплата ещё проверяется. Дождитесь ответа".into()); }
             d.run("UPDATE payments SET status='cancelled' WHERE user=? AND status='new'", [id])?;
             let total = d.price(devices) * months;
@@ -292,14 +293,19 @@ impl Db {
             d.apply(&p)
         })
     }
+    /// С какого момента пойдёт новый срок, если подписка ещё действует.
+    /// Остаток пересчитывается по цене: больше устройств — меньше дней.
+    fn rest(&self, u: &User, devices: i64) -> i64 { let t = now(); t + (u.until - t).max(0) * self.price(u.devices) / self.price(devices).max(1) }
+    /// До какого числа будет подписка после такой оплаты (без бонусов).
+    pub fn preview(&self, id: i64, devices: i64, months: i64) -> Res<i64> {
+        let u = self.user(id)?;
+        Ok(add_months(if u.until > now() { self.rest(&u, devices) } else { now() }, months))
+    }
     fn apply(&self, p: &Payment) -> Res<Confirmed> {
         let t = now();
         let u = self.user(p.user)?;
         let first = !self.paid_ever(u.id);
-        let start = if u.until > t {
-            // Остаток пересчитывается по цене: больше устройств — меньше дней, и наоборот.
-            t + (u.until - t) * self.price(u.devices) / self.price(p.devices).max(1)
-        } else if p.credit { t - (t.min(u.credit_until) - p.claimed.max(u.until)).max(0) } else { t };
+        let start = if u.until > t { self.rest(&u, p.devices) } else if p.credit { t - (t.min(u.credit_until) - p.claimed.max(u.until)).max(0) } else { t };
         let mut until = add_months(start, p.months);
         let mut out = Confirmed::default();
         // Бонусы — только за первую оплату деньгами.
@@ -472,6 +478,19 @@ mod tests {
         assert_eq!((p.amount, p.kind.as_str()), (0, "balance"));
         d.confirm(p.id).unwrap();
         assert_eq!(d.user(b.id).unwrap().balance, 0);
+    }
+    #[test]
+    fn no_shrinking_while_active() {
+        let mut d = db();
+        let u = d.add_user("a", 1, false, 0).unwrap();
+        d.cash(u.id, 2, 1).unwrap();
+        assert!(d.order(u.id, 1, 1).is_err());
+        let p = d.order(u.id, 2, 1).unwrap();
+        let want = d.preview(u.id, 2, 1).unwrap();
+        d.claim(p.id, u.id).unwrap();
+        let c = d.confirm(p.id).unwrap();
+        assert!(near(c.user.until, want) && c.user.devices == 2);
+        assert!(near(want, add_months(add_months(now(), 1), 1)));
     }
     #[test]
     fn devices_change_converts_rest() {

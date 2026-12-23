@@ -191,16 +191,20 @@ fn press(app: &Arc<App>, chat: i64, msg: i64, data: &str) -> Result<(), String> 
         "trial" => { let u = app.db.lock().unwrap().trial(u.id)?; app.refresh(u.id); home(app, &u, msg); }
         "buy" => {
             let d = app.db.lock().unwrap();
-            let k: Keys = (1..=d.num("max_devices")).map(|i| vec![b(format!("{} — {} в месяц", devices(i), rub(d.price(i))), format!("m:{i}"))]).chain([back()]).collect();
+            let active = u.until > time::now();
+            // Пока подписка действует, устройств можно оставить столько же или добавить.
+            let from = if active { u.devices.max(1) } else { 1 };
+            let k: Keys = (from..=d.num("max_devices").max(from)).map(|i| vec![b(if active && i == u.devices { format!("Продлить: {} — {} в месяц", devices(i), rub(d.price(i))) } else { format!("{} — {} в месяц", devices(i), rub(d.price(i))) }, format!("m:{i}"))]).chain([back()]).collect();
             drop(d);
-            show(app, chat, msg, "Сколько телефонов подключить?", k);
+            let t = if active { format!("Сейчас: подписка до {}, {}.\n\nПродлить так же или добавить телефоны?", time::date(u.until), devices(u.devices)) } else { "Сколько телефонов подключить?".to_string() };
+            show(app, chat, msg, &t, k);
         }
         "m" => {
             let dv = n(1);
-            let price = app.db.lock().unwrap().price(dv);
+            let (price, ends) = { let d = app.db.lock().unwrap(); (d.price(dv), [1, 3, 6, 12].map(|m| d.preview(u.id, dv, m).unwrap_or(0))) };
             let mut t = format!("{}: на какой срок?", devices(dv));
-            if u.until > time::now() && dv != u.devices { t += "\n\nОставшиеся дни пересчитаем по новой цене."; }
-            let k: Keys = [1, 3, 6, 12].iter().map(|m| vec![b(format!("{} — {}", months(*m), rub(price * m)), format!("o:{dv}:{m}"))]).chain([vec![b("Назад", "buy")]]).collect();
+            if u.until > time::now() && dv != u.devices { t += &format!("\n\nОставшиеся дни пересчитаем по цене {}: так выходит честно, доплачивать за них не нужно.", devices(dv)); }
+            let k: Keys = [1i64, 3, 6, 12].iter().zip(ends).map(|(m, e)| vec![b(format!("{} — {}, до {}", months(*m), rub(price * m), time::date(e)), format!("o:{dv}:{m}"))]).chain([vec![b("Назад", "buy")]]).collect();
             show(app, chat, msg, &t, k);
         }
         "o" => {
@@ -218,11 +222,13 @@ fn press(app: &Arc<App>, chat: i64, msg: i64, data: &str) -> Result<(), String> 
                 return Ok(());
             }
             let name = app.db.lock().unwrap().get("sbp_name");
+            let end = app.db.lock().unwrap().preview(u.id, pay.devices, pay.months).unwrap_or(0);
             let mut t = format!("Переведите <b>{}</b> по СБП на номер владельца в <b>{}</b>.", rub(pay.amount), esc(&bank));
             if !name.is_empty() { t += &format!("\nПолучатель: {}", esc(&name)); }
             t += "\nНомера нет? Напишите в поддержку.\n\nКопейки важны: по ним владелец находит ваш перевод.";
             t += &format!("\nОтправитель: <b>{}</b>", esc(&u.payer));
             if pay.from_balance > 0 { t += &format!("\nЕщё {} спишем с баланса.", rub(pay.from_balance)); }
+            t += &format!("\n\nПосле оплаты: подписка до <b>{}</b>, {}.", time::date(end), devices(pay.devices));
             if hours > 0 && !u.credit_used && u.until < crate::time::now() + hours * 3600 {
                 t += &format!("\n\nПосле перевода нажмите «Я оплатил»: доступ откроется на {}, пока владелец проверяет оплату.", plural(hours, "час", "часа", "часов"));
             } else { t += "\n\nПосле перевода нажмите «Я оплатил»."; }
