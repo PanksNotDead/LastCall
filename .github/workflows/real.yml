@@ -1,6 +1,8 @@
 # Запускается вручную: сервер и клиент на настоящем VK, по три подключения в каждом режиме.
 name: Проверка на VK
-on: { workflow_dispatch: }
+on:
+  workflow_dispatch:
+    inputs: { plan: { default: all } }
 permissions: { contents: read }
 jobs:
   real:
@@ -11,4 +13,4 @@ jobs:
       - run: rustup toolchain install stable --profile minimal && rustup default stable
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq gdb
       - run: CARGO_PROFILE_RELEASE_STRIP=false CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_LTO=false cargo build --release -p lastcall-server -p lastcall-client
-      - run: sudo tests/real.sh
+      - run: sudo PLAN=${{ inputs.plan }} tests/real.sh

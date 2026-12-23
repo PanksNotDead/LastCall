@@ -93,8 +93,9 @@ fn events(app: Arc<App>, rx: Receiver<Event>) {
                 if budget.0.elapsed() > Duration::from_secs(1) { budget = (Instant::now(), 0); }
                 budget.1 += 1;
                 if budget.1 > 40 { continue; }
-                let Ok(r) = Responder::read(&app.private, &pkt) else { continue };
-                if times.get(&r.device).is_some_and(|t| r.hello.ts <= *t) { continue; }
+                let Ok(r) = Responder::read(&app.private, &pkt) else { lastcall_core::trace!("рукопожатие не прочиталось, канал {group}"); continue };
+                if times.get(&r.device).is_some_and(|t| r.hello.ts <= *t) { lastcall_core::trace!("старое рукопожатие"); continue; }
+                lastcall_core::trace!("рукопожатие от устройства, канал {group}");
                 times.insert(r.device, r.hello.ts);
                 let res = app.db.lock().unwrap().hello(&r.device, &r.hello);
                 let (w, who) = match res { Ok((u, d)) => (welcome(&u, &d), Some(d)), Err(c) => (Welcome { err: c.into(), ..Default::default() }, None) };

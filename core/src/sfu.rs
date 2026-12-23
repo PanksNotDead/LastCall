@@ -271,12 +271,10 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
     let mut m = open(&offer, note["sessionId"].as_str().unwrap_or(""))?;
     accept(sig, &offer, &mut m)?;
 
-    let mut people: HashSet<String> = people.into_iter().collect();
-    let mut known = BTreeMap::new();
-    let (mut cmd_open, mut subscribe, mut connected) = (false, false, false);
-    let (mut cseq, mut vseq) = (0i64, 0u64);
+    let mut st = State { people: people.into_iter().filter(|p| *p != sig.me).collect(), known: BTreeMap::new(), cmd_open: false, subscribe: false, connected: false, cseq: 0, got: 0, data: 0, sent: 0 };
+    crate::trace!("видео: я {}, жду видео от {:?}", sig.me, st.people);
+    let mut vseq = 0u64;
     let (t0, mut stat_at, mut sig_at) = (Instant::now(), Instant::now(), Instant::now());
-    let mut got = 0u32;
     let mut buf = vec![0u8; 2048];
     pipe.set_nonblocking(true).ok();
     sys::buffers(pipe.as_raw_fd(), 1 << 20);
@@ -286,50 +284,38 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
             match m.rtc.poll_output().map_err(|e| e.to_string())? {
                 Output::Timeout(t) => break t,
                 Output::Transmit(t) => { m.sock.send_to(&t.contents, t.destination).ok(); }
-                Output::Event(e) => match e {
-                    Event::Connected => { connected = true; up(); }
-                    Event::IceConnectionStateChange(s) if s == str0m::IceConnectionState::Disconnected => return Err("видеосвязь прервалась".into()),
-                    Event::ChannelOpen(id, _) if id == m.cmd => {
-                        cmd_open = true;
-                        cseq += 1;
-                        let mut f = vec![7, 0];
-                        mp(&mut f, cseq);
-                        f.extend([1, 1, 0xA1, b'l']);
-                        for v in [320, 180, 15, 180] { mp(&mut f, v); }
-                        if let Some(mut c) = m.rtc.channel(id) { c.write(true, &f).ok(); }
-                        subscribe = true;
-                    }
-                    Event::ChannelData(d) if d.id != m.cmd => if let Some(r) = registry(&d.data) { known.extend(r); subscribe = true; },
-                    Event::RtpPacket(p) => { got += 1; if let Some(d) = payload(&p.payload) { pipe.send(d).ok(); } }
-                    _ => {}
-                },
+                Output::Event(e) => st.event(e, &mut m, pipe, up)?,
             }
         };
         let now = Instant::now();
-        if !connected && now - t0 > Duration::from_secs(25) { return Err("видеосервер не отвечает".into()); }
-        if cmd_open && subscribe {
-            subscribe = false;
-            cseq += 1;
-            if let (Some(f), Some(mut c)) = (layout(cseq, &known, &people), m.rtc.channel(m.cmd)) { c.write(true, &f).ok(); }
+        if !st.connected && now - t0 > Duration::from_secs(25) { return Err("видеосервер не отвечает".into()); }
+        if st.cmd_open && st.subscribe {
+            st.subscribe = false;
+            st.cseq += 1;
+            let f = layout(st.cseq, &st.known, &st.people);
+            crate::trace!("видео: подписка, известно {:?}, люди {:?}, кадр {}", st.known, st.people, f.is_some());
+            if let (Some(f), Some(mut c)) = (f, m.rtc.channel(m.cmd)) { c.write(true, &f).ok(); }
         }
-        if cmd_open && now - stat_at > Duration::from_secs(5) {
+        if st.cmd_open && now - stat_at > Duration::from_secs(5) {
             stat_at = now;
-            cseq += 1;
+            st.cseq += 1;
             let mut f = vec![1, 0];
-            for v in [cseq, got as i64 & 0x7fff_ffff, got as i64 & 0x7fff_ffff] { mp(&mut f, v); }
+            for v in [st.cseq, st.got as i64 & 0x7fff_ffff, st.got as i64 & 0x7fff_ffff] { mp(&mut f, v); }
             if let Some(mut c) = m.rtc.channel(m.cmd) { c.write(true, &f).ok(); }
+            crate::trace!("видео: за 5 с получено rtp {}, из них наших {}, отправлено {}", st.got, st.data, st.sent);
         }
         if now - sig_at > Duration::from_millis(250) {
             sig_at = now;
             while let Some(v) = sig.next(Duration::ZERO)? {
                 match v["notification"].as_str().unwrap_or("") {
-                    "participant-joined" | "media-settings-changed" => if let Some(p) = signal::id(&v["participantId"]).filter(|p| *p != sig.me) { subscribe |= people.insert(p); },
-                    "hungup" => if let Some(p) = signal::id(&v["participantId"]) { people.remove(&p); known.retain(|k: &String, _| !k.starts_with(&format!("u{p}:"))); },
+                    "participant-joined" | "media-settings-changed" => if let Some(p) = signal::id(&v["participantId"]).filter(|p| *p != sig.me) { st.subscribe |= st.people.insert(p); },
+                    "hungup" => if let Some(p) = signal::id(&v["participantId"]) { st.people.remove(&p); st.known.retain(|k: &String, _| !k.starts_with(&format!("u{p}:"))); st.subscribe = true; },
                     "closed-conversation" => return Err("звонок закрыт".into()),
                     "producer-updated" => if let Some(o) = v["description"].as_str() {
                         let (_, secs) = sections(o);
                         if secs.iter().find_map(|s| s.get("a=ice-ufrag:")).is_some_and(|u| u != m.remote_ufrag) { return Err("видеосервер сменил соединение".into()); }
                         let s = v["sessionId"].as_str().unwrap_or("").to_string();
+                        crate::trace!("видео: новое описание, сеанс {s}");
                         if s != m.session { m.session = s; m.streams(o); accept(sig, o, &mut m)?; }
                     },
                     _ => {}
@@ -346,24 +332,50 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
             let Ok(c) = (&buf[..n]).try_into() else { continue };
             m.rtc.handle_input(Input::Receive(now, Receive { proto: Protocol::Udp, source: from, destination: m.local, contents: c })).map_err(|e| e.to_string())?;
             // В режиме RTP события надо забирать после каждого пакета.
-            while let Output::Event(_) | Output::Transmit(_) = {
-                let o = m.rtc.poll_output().map_err(|e| e.to_string())?;
-                match &o {
+            loop {
+                match m.rtc.poll_output().map_err(|e| e.to_string())? {
                     Output::Transmit(t) => { m.sock.send_to(&t.contents, t.destination).ok(); }
-                    Output::Event(Event::RtpPacket(p)) => { got += 1; if let Some(d) = payload(&p.payload) { pipe.send(d).ok(); } }
-                    Output::Event(Event::Connected) => { connected = true; up(); }
-                    Output::Event(Event::ChannelOpen(id, _)) if *id == m.cmd => { cmd_open = true; subscribe = true; }
-                    Output::Event(Event::ChannelData(d)) if d.id != m.cmd => if let Some(r) = registry(&d.data) { known.extend(r); subscribe = true; },
-                    _ => {}
+                    Output::Event(e) => st.event(e, &mut m, pipe, up)?,
+                    Output::Timeout(_) => break,
                 }
-                o
-            } {}
+            }
         }
         // Пакеты цикла обмена: всё, что пришло разом, — один кадр.
         let ts = ((now - t0).as_micros() as u64 * 9 / 100) as u32;
         let mut batch: Vec<Vec<u8>> = vec![];
         while batch.len() < 32 { match pipe.recv(&mut buf) { Ok(0) => return Ok(()), Ok(n) => batch.push(buf[..n].to_vec()), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break, Err(_) => return Ok(()) } }
-        if connected { for (i, d) in batch.iter().enumerate() { m.write(now, ts, &mut vseq, i == 0, i + 1 == batch.len(), d); } }
+        if st.connected { for (i, d) in batch.iter().enumerate() { m.write(now, ts, &mut vseq, i == 0, i + 1 == batch.len(), d); st.sent += 1; } }
+    }
+}
+struct State { people: HashSet<String>, known: BTreeMap<String, u8>, cmd_open: bool, subscribe: bool, connected: bool, cseq: i64, got: u32, data: u32, sent: u32 }
+impl State {
+    /// Одно событие библиотеки; одинаково для обоих мест, где их забираем.
+    fn event(&mut self, e: Event, m: &mut Media, pipe: &UnixDatagram, up: &mut dyn FnMut()) -> Result<(), String> {
+        match e {
+            Event::Connected => { crate::trace!("видео: DTLS готов"); if !self.connected { self.connected = true; up(); } }
+            Event::IceConnectionStateChange(s) => { crate::trace!("видео: ICE {s:?}"); if s == str0m::IceConnectionState::Disconnected { return Err("видеосвязь прервалась".into()); } }
+            Event::ChannelOpen(id, label) => {
+                crate::trace!("видео: канал {label} открыт");
+                if id == m.cmd {
+                    self.cmd_open = true;
+                    self.cseq += 1;
+                    let mut f = vec![7, 0];
+                    mp(&mut f, self.cseq);
+                    f.extend([1, 1, 0xA1, b'l']);
+                    for v in [320, 180, 15, 180] { mp(&mut f, v); }
+                    if let Some(mut c) = m.rtc.channel(id) { c.write(true, &f).ok(); }
+                    self.subscribe = true;
+                }
+            }
+            Event::ChannelData(d) if d.id != m.cmd => match registry(&d.data) {
+                Some(r) => { crate::trace!("видео: реестр {r:?}"); self.known.extend(r); self.subscribe = true; }
+                None => crate::trace!("видео: служебный кадр {} байт, начало {:02x?}", d.data.len(), &d.data[..d.data.len().min(24)]),
+            },
+            Event::ChannelData(d) => crate::trace!("видео: ответ на команду {} байт, начало {:02x?}", d.data.len(), &d.data[..d.data.len().min(24)]),
+            Event::RtpPacket(p) => { self.got += 1; if let Some(d) = payload(&p.payload) { self.data += 1; pipe.send(d).ok(); } }
+            _ => {}
+        }
+        Ok(())
     }
 }
 

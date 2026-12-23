@@ -133,6 +133,7 @@ fn video_room(app: &Arc<App>, device: i64, mut sig: Signal, hello: Value, stop: 
         if v["notification"] == "closed-conversation" { return Err("звонок закрыт".into()); }
     }
     let hash = app.db.lock().unwrap().device(device)?.room_b;
+    lastcall_core::trace!("видеозвонок устройства {device}: пришли {people:?}, топология {}", hello["conversation"]["topology"]);
     let mut extra = vec![];
     if hello["conversation"]["topology"] != "SERVER" {
         let mut ok = false;

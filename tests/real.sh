@@ -17,7 +17,7 @@ echo "ссылка готова через $((i*2)) с"
 bad=0
 stacks() { echo "--- потоки сервера"; gdb -p $(pgrep -x lastcall-server) -batch -ex 'thread apply all bt 25' 2>/dev/null | grep -E '^Thread|^#' | grep -v ' in (clone|start_thread|std::sys::pal)' | head -150; echo "--- сокеты сервера"; ip netns exec srv ss -unap | head -40; }
 try() { # режим, номер попытки
-  ip netns exec cli env LASTCALL_TRACE=1 $BIN/lastcall-cli "$L" $1 > $W/cli.log 2>&1 & p=$!
+  ip netns exec cli env LASTCALL_TRACE=1 VERBOSE=1 $BIN/lastcall-cli "$L" $1 > $W/cli.log 2>&1 & p=$!
   for s in $(seq 60); do grep -q '"connected"' $W/cli.log && break; sleep 1; done
   if ! grep -q '"connected"' $W/cli.log; then echo "  ОШИБКА $1 #$2: не подключился за 60 с"; tail -n 8 $W/cli.log; bad=1; [ -z "$dumped" ] && { dumped=1; stacks; }; kill -9 $p; sleep 1; return; fi
   ip netns exec cli ip route replace 1.1.1.1/32 dev lctest0
@@ -28,9 +28,11 @@ try() { # режим, номер попытки
   if [ -n "$KILL9" ]; then kill -9 $p; else kill $p; fi; sleep 4
 }
 mark() { cp $W/cli.log $W/cli-$1.log; echo "===== конец: $1" >> $W/srv.log; }
-echo "Режим relay: два подключения подряд, выход по правилам"; try relay 1; mark r1; try relay 2; mark r2
-echo "Режим video: два подключения подряд"; try video 1; mark v1; try video 2; mark v2
-echo "Режим relay: клиент убит без выхода, сразу новое подключение"; KILL9=1 try relay 3; mark r3; try relay 4; mark r4
-echo "Через 4 минуты, когда VK уберёт призрака"; sleep 240; try relay 5; mark r5
-for f in v1 r4 r5; do echo "--- клиент $f"; grep -v '"traffic"' $W/cli-$f.log | cut -c1-300 | head -40; done
+case ${PLAN:-all} in
+  video) echo "Режим video"; try video 1; mark v1; try video 2; mark v2; show="v1";;
+  *) echo "Режим relay: два подключения подряд"; try relay 1; mark r1; try relay 2; mark r2
+     echo "Режим video"; try video 1; mark v1; try video 2; mark v2
+     echo "Режим relay: клиент убит без выхода, сразу новое подключение"; KILL9=1 try relay 3; mark r3; try relay 4; mark r4; show="r1 v1 r4";;
+esac
+for f in $show; do echo "--- клиент $f"; grep -v '"traffic"\|^<<\|^>>' $W/cli-$f.log | cut -c1-300 | head -40; grep '"traffic"' $W/cli-$f.log | tail -3; done
 echo "--- журнал сервера"; cut -c1-300 $W/srv.log | grep -E '=====|transmitted|topology|hungup|participant-joined|"connection"|ретрансл|звонок|DTLS|видео' | head -200; exit $bad

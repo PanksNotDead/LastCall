@@ -10,6 +10,11 @@ pub mod sfu;
 pub mod signal;
 pub mod vk;
 
+/// Подробный журнал для проверок на настоящем VK: включается переменной LASTCALL_TRACE.
+pub fn tracing() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *ON.get_or_init(|| std::env::var_os("LASTCALL_TRACE").is_some()) }
+#[macro_export]
+macro_rules! trace { ($($a:tt)*) => { if $crate::tracing() { eprintln!("[trace] {}", format!($($a)*)); } } }
+
 pub fn random<const N: usize>() -> [u8; N] {
     use ring::rand::SecureRandom;
     let mut b = [0u8; N];

@@ -10,7 +10,7 @@ fn main() {
     // По Ctrl+C и kill выходим из звонка как положено, иначе VK ещё минуты держит «призрака».
     static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     extern "C" fn quit(_: libc::c_int) { QUIT.store(true, std::sync::atomic::Ordering::Relaxed); }
-    unsafe { libc::signal(libc::SIGTERM, quit as libc::sighandler_t); libc::signal(libc::SIGINT, quit as libc::sighandler_t); }
+    unsafe { libc::signal(libc::SIGTERM, quit as *const () as libc::sighandler_t); libc::signal(libc::SIGINT, quit as *const () as libc::sighandler_t); }
     let mut up = false;
     let mut leaving: Option<std::time::Instant> = None;
     loop {
