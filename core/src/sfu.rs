@@ -306,10 +306,13 @@ pub fn wait_server(sig: &mut Signal, hello: &Value, end: Instant) -> Result<(), 
 
 /// Ведёт видеосвязь до обрыва. `people` — участники, чьё видео нужно; `pipe` — другой конец канала цикла обмена.
 /// `up` вызывается, когда соединение установлено.
-pub fn run(mut sig: Signal, people: Vec<String>, pipe: UnixDatagram, mut up: impl FnMut()) -> String {
-    match drive(&mut sig, people, &pipe, &mut up) { Ok(()) => "видеосвязь завершена".into(), Err(e) => e }
+/// `refresh` — для сервера: пока через звонок никто не ходит, видеосвязь периодически заводится заново,
+/// а новый участник в простаивающем звонке — повод переподключиться сразу. Так телефон не упирается
+/// в устаревшую подписку видеосервера.
+pub fn run(mut sig: Signal, people: Vec<String>, pipe: UnixDatagram, refresh: bool, mut up: impl FnMut()) -> String {
+    match drive(&mut sig, people, &pipe, refresh, &mut up) { Ok(()) => "видеосвязь завершена".into(), Err(e) => e }
 }
-fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dyn FnMut()) -> Result<(), String> {
+fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, refresh: bool, up: &mut dyn FnMut()) -> Result<(), String> {
     sig.call("allocate-consumer", capabilities())?;
     sig.call("update-media-modifiers", json!({"mediaModifiers": {"denoise": true, "denoiseAnn": true}}))?;
     let end = Instant::now() + Duration::from_secs(25);
@@ -323,7 +326,7 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
     let mut m = open(&offer, note["sessionId"].as_str().unwrap_or(""))?;
     accept(sig, &offer, &mut m)?;
 
-    let mut st = State { people: people.into_iter().filter(|p| *p != sig.me).collect(), known: BTreeMap::new(), cmd_open: false, subscribe: false, connected: false, cseq: 0, got: 0, data: 0, sent: 0, joiner: Joiner::default() };
+    let mut st = State { people: people.into_iter().filter(|p| *p != sig.me).collect(), known: BTreeMap::new(), cmd_open: false, subscribe: false, connected: false, cseq: 0, got: 0, data: 0, sent: 0, joiner: Joiner::default(), last_data: None };
     crate::trace!("видео: я {}, жду видео от {:?}", sig.me, st.people);
     let (mut vseq, mut part_id, mut last_ts) = (0u64, 0u8, 0u32);
     let (t0, mut stat_at, mut sig_at) = (Instant::now(), Instant::now(), Instant::now());
@@ -356,10 +359,13 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
             if let Some(mut c) = m.rtc.channel(m.cmd) { c.write(true, &f).ok(); }
             crate::trace!("видео: за 5 с получено rtp {}, из них наших {}, отправлено {}", st.got, st.data, st.sent);
         }
+        let idle = st.last_data.map_or(now - t0, |t| now - t);
+        if refresh && idle > Duration::from_secs(300) { crate::trace!("видео: простой, обновляем"); return Ok(()); }
         if now - sig_at > Duration::from_millis(250) {
             sig_at = now;
             while let Some(v) = sig.next(Duration::ZERO)? {
                 match v["notification"].as_str().unwrap_or("") {
+                    "participant-joined" if refresh && idle > Duration::from_secs(20) && now - t0 > Duration::from_secs(20) => { crate::trace!("видео: новый участник в простаивающем звонке, обновляем"); return Ok(()); }
                     "participant-joined" | "media-settings-changed" => if let Some(p) = signal::id(&v["participantId"]).filter(|p| *p != sig.me) { st.subscribe |= st.people.insert(p); },
                     "hungup" => if let Some(p) = signal::id(&v["participantId"]) { st.people.remove(&p); st.known.retain(|k: &String, _| !k.starts_with(&format!("u{p}:"))); st.subscribe = true; },
                     "closed-conversation" => return Err("звонок закрыт".into()),
@@ -400,7 +406,7 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, up: &mut dy
         last_ts = ts;
     }
 }
-struct State { people: HashSet<String>, known: BTreeMap<String, u8>, cmd_open: bool, subscribe: bool, connected: bool, cseq: i64, got: u32, data: u32, sent: u32, joiner: Joiner }
+struct State { people: HashSet<String>, known: BTreeMap<String, u8>, cmd_open: bool, subscribe: bool, connected: bool, cseq: i64, got: u32, data: u32, sent: u32, joiner: Joiner, last_data: Option<Instant> }
 impl State {
     /// Одно событие библиотеки; одинаково для обоих мест, где их забираем.
     fn event(&mut self, e: Event, m: &mut Media, pipe: &UnixDatagram, up: &mut dyn FnMut()) -> Result<(), String> {
@@ -428,8 +434,8 @@ impl State {
             Event::RtpPacket(p) => {
                 self.got += 1;
                 match piece(&p.payload) {
-                    Some(Piece::Whole(d)) => { self.data += 1; pipe.send(d).ok(); }
-                    Some(Piece::Part { id, idx, total, data }) => { self.data += 1; if let Some(d) = self.joiner.add(Instant::now(), id, idx, total, data) { pipe.send(&d).ok(); } }
+                    Some(Piece::Whole(d)) => { self.data += 1; self.last_data = Some(Instant::now()); pipe.send(d).ok(); }
+                    Some(Piece::Part { id, idx, total, data }) => { self.data += 1; self.last_data = Some(Instant::now()); if let Some(d) = self.joiner.add(Instant::now(), id, idx, total, data) { pipe.send(&d).ok(); } }
                     None => {}
                 }
             }

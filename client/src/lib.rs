@@ -249,7 +249,7 @@ impl Control {
         let (t, t2, h) = (self.tx.clone(), self.tx.clone(), self.h.clone());
         let mut ours = Some(ours);
         std::thread::spawn(move || {
-            let why = sfu::run(s, people, theirs, move || if let Some(s) = ours.take() { h.send(Cmd::Video { group: g, sock: s, rate: sfu::START_RATE }); t.send(In::VideoUp).ok(); });
+            let why = sfu::run(s, people, theirs, false, move || if let Some(s) = ours.take() { h.send(Cmd::Video { group: g, sock: s, rate: sfu::START_RATE }); t.send(In::VideoUp).ok(); });
             t2.send(In::VideoDown(why)).ok();
         });
         self.wait(40, "видеосвязь не установилась", |_, x| match x { In::VideoUp => Some(Ok(())), In::VideoDown(e) => Some(Err(e)), _ => None })?;

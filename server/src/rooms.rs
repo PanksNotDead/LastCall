@@ -158,7 +158,7 @@ fn video_room(app: &Arc<App>, device: i64, mut sig: Signal, hello: Value, stop: 
     let (ours, theirs) = UnixDatagram::pair().map_err(|e| e.to_string())?;
     let group = app.new_group();
     let (a, mut ours) = (app.clone(), Some(ours));
-    let why = sfu::run(sig, people, theirs, move || {
+    let why = sfu::run(sig, people, theirs, true, move || {
         extra.clear();
         if let Some(s) = ours.take() { a.engine.send(Cmd::Video { group, sock: s, rate: sfu::START_RATE }); }
     });
