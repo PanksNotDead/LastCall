@@ -40,7 +40,7 @@ mark() { cp $W/cli.log $W/cli-$1.log; echo "===== конец: $1" >> $W/srv.log;
 case ${PLAN:-all} in
   video) echo "Режим video"; try video 1; mark v1; try video 2; mark v2; show="v1";;
   relay) echo "Режим relay"; LONG=150 try relay 1; mark r1; KILL9=1 try relay 2; mark r2; try relay 3; mark r3; show="r1";;
-  auto) echo "Авто"; try auto 1; mark a1; KILL9=1 try auto 2; mark a2; try auto 3; mark a3; try video 4; mark v4; try auto 5; mark a5; show="a3";;
+  auto) echo "Авто"; try auto 1; mark a1; KILL9=1 try auto 2; mark a2; try auto 3; mark a3; try video 4; mark v4; try auto 5; mark a5; show="v4";;
   *) echo "Режим relay: два подключения подряд"; try relay 1; mark r1; try relay 2; mark r2
      echo "Режим video"; try video 1; mark v1; try video 2; mark v2
      echo "Режим relay: клиент убит без выхода, сразу новое подключение"; KILL9=1 try relay 3; mark r3; try relay 4; mark r4; show="r1 v1 r4";;

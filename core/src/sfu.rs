@@ -95,14 +95,18 @@ fn mp(o: &mut Vec<u8>, v: i64) {
 /// Подписка на камеры: по номеру из реестра, а неизвестные участники — по имени.
 fn layout(seq: i64, known: &BTreeMap<String, u8>, people: &HashSet<String>) -> Option<Vec<u8>> {
     let mut e: Vec<Vec<u8>> = known.values().map(|&id| if id < 128 { vec![id] } else { vec![0xCC, id] }).collect();
+    // Сначала те, кто уже есть в реестре видеосервера; незнакомых — сколько влезет. Лишние участники
+    // (входы через API ради доступа к ретрансляторам) камеры не включают, и без предела подписка не уходила бы вовсе.
     for p in people {
+        if e.len() >= 15 { break; }
         let k = format!("u{p}:sCAMERA");
         if known.contains_key(&k) || k.len() >= 32 { continue; }
         let mut b = vec![0xA0 | k.len() as u8];
         b.extend(k.as_bytes());
         e.push(b);
     }
-    if e.is_empty() || e.len() > 15 { return None; }
+    e.truncate(15);
+    if e.is_empty() { return None; }
     let mut o = vec![0, 0];
     mp(&mut o, seq);
     o.extend([0xC0, 0x90 | e.len() as u8]);
