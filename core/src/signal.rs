@@ -58,7 +58,9 @@ impl Signal {
         let waker = Arc::new(Waker::new().map_err(|e| e.to_string())?);
         let w = waker.clone();
         std::thread::Builder::new().name("signal".into()).stack_size(256 << 10).spawn(move || pump(ws, orx, etx, w)).map_err(|e| e.to_string())?;
-        Ok(Signal { out, waker, events, held: VecDeque::new(), seq: 0, me: me.into() })
+        // Номер соединения есть и в самом адресе: берём оттуда, если его не передали.
+        let me = if me.is_empty() { endpoint.split(['?', '&']).find_map(|x| x.strip_prefix("peerId=")).unwrap_or("").to_string() } else { me.to_string() };
+        Ok(Signal { out, waker, events, held: VecDeque::new(), seq: 0, me })
     }
     /// Команда: порядок полей важен — command, sequence, затем остальное.
     pub fn send(&mut self, command: &str, body: Value) -> i64 {
