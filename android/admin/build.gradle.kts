@@ -6,8 +6,8 @@ android {
         applicationId = "app.lastcall.admin"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.3.0"
+        versionCode = 6
+        versionName = "0.3.1"
     }
     sourceSets["main"].java.srcDir("../ui")
     // Метка версии внутри APK: по ней сервер узнаёт присланный боту файл (имя файла в архиве не сжимается).

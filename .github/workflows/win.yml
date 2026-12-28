@@ -69,7 +69,7 @@ jobs:
           "Обычный адрес компьютера: $phys"
           # Вход в VK: окно открывается и показывает страницу VK (сам вход не делаем).
           $lg = Start-Process win\LastCall-Windows.exe -ArgumentList "--vk-login", "$PWD\shots\vk.json" -PassThru
-          Start-Sleep 20
+          Start-Sleep 25
           Shot "vk-login.png"
           Stop-Process -Id $lg.Id -Force -ErrorAction SilentlyContinue
           # 1. Без окна: подключение, адрес снаружи, скорость.

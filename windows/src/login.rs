@@ -9,7 +9,8 @@ use wry::{WebContext, WebViewBuilder};
 const START: &str = "https://calls.vk.ru/";
 const LOGIN: &str = "https://calls.vk.ru/call.php?act=standalone_login";
 const SCRIPT: &str = "(async()=>{try{\
-for(let i=0;i<120&&(typeof window.vkApi?.login!=='function'||!(Number(window.vk?.id)>0));i++)await new Promise(r=>setTimeout(r,250));\
+for(let i=0;i<120&&typeof window.vkApi?.login!=='function';i++)await new Promise(r=>setTimeout(r,250));\
+for(let i=0;i<12&&!(Number(window.vk?.id)>0);i++)await new Promise(r=>setTimeout(r,250));\
 if(typeof window.vkApi?.login!=='function'||!(Number(window.vk?.id)>0)){window.ipc.postMessage(JSON.stringify({login:1}));return;}\
 const r=await window.vkApi.login('web_token',{},{},false);\
 window.ipc.postMessage(JSON.stringify({token:r&&r.access_token||'',uid:String(window.vk.id),expires:Number(r&&r.expires)||0}));\
