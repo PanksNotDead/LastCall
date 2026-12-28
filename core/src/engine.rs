@@ -359,8 +359,7 @@ impl Engine {
                 Err(e) => {
                     self.recycle(b);
                     if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) {
-                        self.ep.del(fd);
-                        self.tun = None;
+                        if let Some(t) = self.tun.take() { self.ep.del(t.raw()); }
                         self.emit(Event::Tun(e.to_string()));
                     }
                     break;
