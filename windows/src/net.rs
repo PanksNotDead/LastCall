@@ -38,7 +38,7 @@ impl Net {
         if self.session.is_some() && self.ip == ip { return Ok(None); }
         self.close();
         let addr: Ipv4Addr = ip.parse().map_err(|_| "сервер дал непонятный адрес".to_string())?;
-        self.adapter.set_network_addresses_tuple(IpAddr::V4(addr), IpAddr::V4(Ipv4Addr::new(255, 255, 0, 0)), None).map_err(|e| format!("адрес интерфейса: {e}"))?;
+        set_address(self.index(), addr)?;
         self.adapter.set_mtu(lastcall_core::wire::MTU).ok();
         self.adapter.set_dns_servers(&[IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))]).ok();
         let session = Arc::new(self.adapter.start_session(wintun::MAX_RING_CAPACITY).map_err(|e| format!("сеанс Wintun: {e}"))?);
@@ -113,3 +113,28 @@ pub fn physical(not: u32) -> u32 {
 }
 /// Новые сокеты к VK пойдут через обычный интерфейс.
 pub fn keep_bypass(tunnel: u32) { sys::BYPASS_IF.store(physical(tunnel), Ordering::Relaxed); }
+
+/// Адрес интерфейса сразу «готовым»: без проверки на дубликат, которую netsh ждёт несколько секунд.
+fn set_address(index: u32, ip: Ipv4Addr) -> Result<(), String> {
+    use windows_sys::Win32::NetworkManagement::IpHelper::*;
+    use windows_sys::Win32::Networking::WinSock::{AF_INET, IpDadStatePreferred};
+    unsafe {
+        // Старые адреса этого интерфейса убираем: сервер мог дать другой.
+        let mut t: *mut MIB_UNICASTIPADDRESS_TABLE = std::ptr::null_mut();
+        if GetUnicastIpAddressTable(AF_INET, &mut t) == 0 && !t.is_null() {
+            let rows = std::slice::from_raw_parts((*t).Table.as_ptr(), (*t).NumEntries as usize);
+            for r in rows.iter().filter(|r| r.InterfaceIndex == index) { DeleteUnicastIpAddressEntry(r); }
+            FreeMibTable(t as _);
+        }
+        let mut row: MIB_UNICASTIPADDRESS_ROW = std::mem::zeroed();
+        InitializeUnicastIpAddressEntry(&mut row);
+        row.InterfaceIndex = index;
+        row.Address.Ipv4.sin_family = AF_INET;
+        row.Address.Ipv4.sin_addr.S_un.S_addr = u32::from(ip).to_be();
+        row.OnLinkPrefixLength = 16;
+        row.DadState = IpDadStatePreferred;
+        let r = CreateUnicastIpAddressEntry(&row);
+        if r != 0 && r != 5010 { return Err(format!("адрес интерфейса: ошибка {r}")); }
+    }
+    Ok(())
+}
