@@ -8,8 +8,7 @@ use crate::turn::{self, Creds, Turn};
 use crate::wire::{self, Opener, Sealer, BODY, BUF, HEAD};
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::os::unix::net::UnixDatagram;
+use crate::sys::{Fd, Pipe, Raw, Tun};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,14 +19,14 @@ pub enum Cmd {
     /// Пары (наш адрес на ретрансляторе, адрес другой стороны).
     Bind { group: u64, pairs: Vec<(SocketAddr, SocketAddr)> },
     /// Канал видеозвонка: другой конец держит поток WebRTC.
-    Video { group: u64, sock: UnixDatagram, rate: f64 },
+    Video { group: u64, sock: Pipe, rate: f64 },
     Drop { group: u64 },
     /// Готовый пакет рукопожатия во все каналы группы либо в один канал.
     Raw { group: u64, link: Option<usize>, pkt: Vec<u8> },
     Session(NewSession),
     Close { sid: u32 },
     Ctrl { sid: u32, data: Vec<u8> },
-    Tun(OwnedFd),
+    Tun(Tun),
     Stop,
 }
 pub struct NewSession { pub keys: Keys, pub ip: u32, pub device: i64, pub group: u64 }
@@ -54,8 +53,8 @@ impl Handle {
 }
 impl Clone for Handle { fn clone(&self) -> Self { Handle { tx: self.tx.clone(), waker: self.waker.clone() } } }
 
-enum Sock { Udp(UdpSocket), Video(UnixDatagram) }
-impl Sock { fn fd(&self) -> RawFd { match self { Sock::Udp(s) => s.as_raw_fd(), Sock::Video(s) => s.as_raw_fd() } } }
+enum Sock { Udp(UdpSocket), Video(Pipe) }
+impl Sock { fn fd(&self) -> Fd { match self { Sock::Udp(s) => s.raw(), Sock::Video(s) => s.raw() } } }
 
 struct Link {
     sock: Sock,
@@ -103,7 +102,7 @@ pub struct Engine {
     waker: Arc<Waker>,
     cmds: Receiver<Cmd>,
     out: Sender<Event>,
-    tun: Option<OwnedFd>,
+    tun: Option<Tun>,
     links: Vec<Option<Link>>,
     sessions: HashMap<u32, Session>,
     routes: HashMap<u32, u32>,
@@ -184,9 +183,9 @@ impl Engine {
                 return false;
             }
             Cmd::Tun(fd) => {
-                if let Some(old) = self.tun.take() { self.ep.del(old.as_raw_fd()); }
-                sys::set_nonblock(fd.as_raw_fd()).ok();
-                if let Err(e) = self.ep.add(fd.as_raw_fd(), ID_TUN) { self.emit(Event::Tun(e.to_string())); }
+                if let Some(old) = self.tun.take() { self.ep.del(old.raw()); }
+                sys::set_nonblock(fd.raw()).ok();
+                if let Err(e) = self.ep.add(fd.raw(), ID_TUN) { self.emit(Event::Tun(e.to_string())); }
                 self.tun = Some(fd);
             }
             Cmd::Relays { group, servers, creds, count, peers } => {
@@ -196,14 +195,14 @@ impl Engine {
                 for n in 0..count {
                     let addr = servers[n % servers.len()];
                     let bind: SocketAddr = if addr.is_ipv6() { "[::]:0".parse().unwrap() } else { "0.0.0.0:0".parse().unwrap() };
-                    let sock = match UdpSocket::bind(bind).and_then(|s| s.connect(addr).map(|_| s)) {
+                    let sock = match UdpSocket::bind(bind).and_then(|s| { sys::bypass(&s); s.connect(addr).map(|_| s) }) {
                         Ok(s) => s,
                         Err(e) => { self.groups.get_mut(&group).unwrap().err = e.to_string(); continue; }
                     };
                     let mut o = vec![];
                     let mut t = Turn::new(&creds, now, &mut o);
                     if let Some(p) = peers.get(n) { t.bind(*p, now, &mut o); }
-                    for p in o { sys::write(sock.as_raw_fd(), &p).ok(); }
+                    for p in o { sys::write(sock.raw(), &p).ok(); }
                     let r = self.last_rate;
                     self.add_link(Sock::Udp(sock), Some(t), group, r, now);
                 }
@@ -341,7 +340,7 @@ impl Engine {
     }
 
     fn read_tun(&mut self, now: Instant) {
-        let Some(fd) = self.tun.as_ref().map(|t| t.as_raw_fd()) else { return };
+        let Some(fd) = self.tun.as_ref().map(|t| t.raw()) else { return };
         for _ in 0..64 {
             let mut b = self.fresh();
             b.clear();
@@ -469,7 +468,7 @@ impl Engine {
                 // Клиент не может подставить чужой адрес.
                 if self.server && u32::from_be_bytes(d[12..16].try_into().unwrap()) != s.ip { return; }
                 s.rx += d.len() as u64;
-                if let Some(t) = &self.tun { sys::write(t.as_raw_fd(), d).ok(); }
+                if let Some(t) = &self.tun { sys::write(t.raw(), d).ok(); }
             }
             wire::T_PING => { let d = m.data.to_vec(); if l.sid == sid { self.frame(i, wire::T_PONG, &d, now); } }
             wire::T_PONG if m.data.len() == 8 => {

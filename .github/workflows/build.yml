@@ -61,6 +61,27 @@ jobs:
         with: { name: apk, path: apk }
       - uses: actions/upload-artifact@v4
         with: { name: test-apk, path: test }
+  windows:
+    name: Windows
+    needs: core
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/setup-nasm@v1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Wintun
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
+          Expand-Archive wintun.zip -DestinationPath wt
+          "WINTUN_DLL=$PWD\wt\wintun\bin\amd64\wintun.dll" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - run: cargo build --release -p lastcall-win
+      - shell: pwsh
+        run: New-Item -ItemType Directory -Force win | Out-Null; Copy-Item target\release\LastCall.exe win\LastCall-Windows.exe
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: win }
   emulator:
     name: Эмулятор
     permissions: { contents: write }
@@ -87,7 +108,7 @@ jobs:
   release:
     name: Релиз
     if: github.ref == 'refs/heads/main'
-    needs: emulator
+    needs: [emulator, windows]
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:
@@ -96,11 +117,13 @@ jobs:
         with: { name: apk, path: apk }
       - uses: actions/download-artifact@v4
         with: { name: bin, path: bin }
+      - uses: actions/download-artifact@v4
+        with: { name: windows, path: win }
       - name: Новая версия в Cargo.toml — новый релиз
         run: |
           if [ -z "$SIGNED" ]; then echo "::warning::Релиз не выпущен: в секретах нет ключа подписи KEYSTORE_BASE64. Добавьте его и запустите сборку заново"; exit 0; fi
           V="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           if gh release view "$V" >/dev/null 2>&1; then echo "Релиз $V уже есть"; exit 0; fi
-          cp bin/lastcall-server deploy/install.sh apk/ && cd apk && sha256sum * > SHA256SUMS
+          cp bin/lastcall-server deploy/install.sh win/LastCall-Windows.exe apk/ && cd apk && sha256sum * > SHA256SUMS
           gh release create "$V" * --prerelease --target "$GITHUB_SHA" --title "LastCall $V"
         env: { GH_TOKEN: "${{ github.token }}", SIGNED: "${{ secrets.KEYSTORE_BASE64 != '' && 'yes' || '' }}" }

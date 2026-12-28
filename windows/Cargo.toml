@@ -1,0 +1,23 @@
+[package]
+name = "lastcall-win"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+# Клиент для Windows: окно и значок у часов. На других системах собирается пустышкой.
+[[bin]]
+name = "LastCall"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+lastcall-client = { path = "../client" }
+lastcall-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+wintun = "0.5"
+native-windows-gui = { version = "1.0.13", default-features = false, features = ["notice", "cursor", "combobox", "tray-notification", "message-window", "clipboard", "menu", "embed-resource", "image-decoder"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_System_Console"] }
+
+[build-dependencies]
+embed-resource = "3"

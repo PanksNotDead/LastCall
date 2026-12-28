@@ -4,7 +4,7 @@ use serde_json::{json, Map, Value};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::os::fd::AsRawFd;
+use crate::sys::Raw;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -128,7 +128,7 @@ pub fn others(v: &Value, me: &str) -> Vec<String> {
 }
 
 fn pump(mut ws: WebSocket<Stream>, orx: Receiver<Option<String>>, etx: Sender<Value>, w: Arc<Waker>) {
-    let fd = ws.get_ref().tcp().as_raw_fd();
+    let fd = ws.get_ref().tcp().raw();
     let mut last = Instant::now();
     let mut quit = false;
     loop {
@@ -157,8 +157,7 @@ fn pump(mut ws: WebSocket<Stream>, orx: Receiver<Option<String>>, etx: Sender<Va
         if quit && flushed { let _ = ws.close(None); let _ = ws.flush(); return; }
         // Сервер звонков присылает ping каждые пять секунд; полминуты тишины — связь потеряна.
         if last.elapsed() > Duration::from_secs(30) { return; }
-        let mut p = [libc::pollfd { fd, events: libc::POLLIN | if flushed { 0 } else { libc::POLLOUT }, revents: 0 }, libc::pollfd { fd: w.fd(), events: libc::POLLIN, revents: 0 }];
-        unsafe { libc::poll(p.as_mut_ptr(), 2, 10_000) };
+        crate::sys::poll(&[(fd, !flushed), (w.fd(), false)], 10_000);
     }
 }
 fn would_block(e: &tungstenite::Error) -> bool { matches!(e, tungstenite::Error::Io(e) if e.kind() == std::io::ErrorKind::WouldBlock) }

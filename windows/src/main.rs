@@ -1,0 +1,27 @@
+//! LastCall для Windows: окно с кнопкой и значок у часов. Ядро то же, что на телефоне;
+//! интерфейс VPN — Wintun, маршруты — системными командами.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+/// Метка версии: по ней сервер узнаёт присланный боту файл.
+#[used]
+pub static MARK: &str = concat!("LASTCALL-APP:windows:", env!("CARGO_PKG_VERSION"), ";");
+
+#[cfg(windows)] mod net;
+#[cfg(windows)] mod store;
+#[cfg(windows)] mod core;
+#[cfg(windows)] mod ui;
+
+#[cfg(windows)]
+fn main() {
+    let a: Vec<String> = std::env::args().collect();
+    store::cleanup();
+    // Проверка без окна: LastCall.exe --test <ссылка> <режим> <журнал> <секунд>
+    if a.get(1).map(|s| s.as_str()) == Some("--test") {
+        let code = core::test(a.get(2).cloned().unwrap_or_default(), a.get(3).cloned().unwrap_or("auto".into()), a.get(4).cloned().unwrap_or("lastcall-test.log".into()), a.get(5).and_then(|s| s.parse().ok()).unwrap_or(60));
+        std::process::exit(code);
+    }
+    if let Err(e) = ui::run() { ui::fatal(&e); }
+}
+
+#[cfg(not(windows))]
+fn main() { eprintln!("LastCall для Windows собирается только под Windows ({})", MARK); }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["core", "server", "client"]
+members = ["windows", "core", "server", "client"]
 
 [workspace.package]
 version = "0.2.2"

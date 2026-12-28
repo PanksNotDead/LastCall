@@ -1,4 +1,5 @@
 //! Клиент: подключается к звонку, держит туннель, переключает режимы. Android управляет им через `jni.rs`.
+#[cfg(unix)]
 mod jni;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use lastcall_core::engine::{self, Cmd, Event, Handle, NewSession, Stat};
@@ -10,8 +11,7 @@ use lastcall_core::{sfu, unhex, unix_ms, vk, wire};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::os::fd::OwnedFd;
-use std::os::unix::net::UnixDatagram;
+use lastcall_core::sys::{Pipe, Tun};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
@@ -49,7 +49,7 @@ pub enum Status {
     DownloadFailed { kind: String, why: String },
     Stopped,
 }
-enum In { Engine(Event), Tun(OwnedFd), Network, Stop, VideoUp, VideoDown(String), Joined((Result<vk::Join, vk::Error>, Option<vk::Account>)), Download(String, String) }
+enum In { Engine(Event), Tun(Tun), Network, Stop, VideoUp, VideoDown(String), Joined((Result<vk::Join, vk::Error>, Option<vk::Account>)), Download(String, String) }
 
 /// Кусок файла приходит внутри туннеля. Просим пачками, недостающее просим ещё раз.
 const PIECE: usize = 1000;
@@ -77,7 +77,7 @@ impl Client {
         Ok(Client { tx, status: std::sync::Mutex::new(srx) })
     }
     pub fn next(&self, wait: Duration) -> Option<Status> { self.status.lock().unwrap().recv_timeout(wait).ok() }
-    pub fn set_tun(&self, fd: OwnedFd) { self.tx.send(In::Tun(fd)).ok(); }
+    pub fn set_tun(&self, fd: Tun) { self.tx.send(In::Tun(fd)).ok(); }
     pub fn network_changed(&self) { self.tx.send(In::Network).ok(); }
     pub fn stop(&self) { self.tx.send(In::Stop).ok(); }
     /// Скачать файл приложения с сервера через туннель (вид из `apps` в приветствии) и сохранить в `path`.
@@ -313,7 +313,7 @@ impl Control {
         let (_, mut s, hello, people) = self.enter(&hash)?;
         self.step("Включаем видеосвязь");
         sfu::wait_server(&mut s, &hello, Instant::now() + Duration::from_secs(20))?;
-        let (ours, theirs) = UnixDatagram::pair().map_err(|e| e.to_string())?;
+        let (ours, theirs) = Pipe::pair().map_err(|e| e.to_string())?;
         let g = self.new_group();
         let (t, t2, h) = (self.tx.clone(), self.tx.clone(), self.h.clone());
         let mut ours = Some(ours);

@@ -7,8 +7,7 @@ use crate::sys;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
 use std::net::{SocketAddr, UdpSocket};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixDatagram;
+use crate::sys::{Pipe, Raw};
 use std::time::{Duration, Instant};
 use str0m::channel::{ChannelConfig, ChannelId};
 use str0m::format::{Codec, FormatParams};
@@ -142,7 +141,7 @@ fn registry(f: &[u8]) -> Option<BTreeMap<String, u8>> {
 
 struct Media { rtc: Rtc, sock: UdpSocket, local: SocketAddr, me: Local, remote_ufrag: String, tx: Option<(Mid, u8, Ssrc)>, cmd: ChannelId, session: String }
 
-fn local_ip(to: SocketAddr) -> std::io::Result<std::net::IpAddr> { let s = UdpSocket::bind("0.0.0.0:0")?; s.connect(to)?; Ok(s.local_addr()?.ip()) }
+fn local_ip(to: SocketAddr) -> std::io::Result<std::net::IpAddr> { let s = UdpSocket::bind("0.0.0.0:0")?; sys::bypass(&s); s.connect(to)?; Ok(s.local_addr()?.ip()) }
 
 fn open(offer: &str, session: &str) -> Result<Media, String> {
     let (head, secs) = sections(offer);
@@ -150,9 +149,10 @@ fn open(offer: &str, session: &str) -> Result<Media, String> {
     let cands: Vec<Candidate> = secs.iter().flat_map(|s| s.all("a=candidate:")).filter_map(|c| Candidate::from_sdp_string(&format!("candidate:{c}")).ok()).filter(|c| c.addr().is_ipv4() && c.proto() == Protocol::Udp).collect();
     let first = cands.first().ok_or("видеосервер не дал адресов")?.addr();
     let sock = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
+    sys::bypass(&sock);
     let local = SocketAddr::new(local_ip(first).map_err(|e| e.to_string())?, sock.local_addr().map_err(|e| e.to_string())?.port());
     sock.set_nonblocking(true).ok();
-    sys::buffers(sock.as_raw_fd(), 1 << 20);
+    sys::buffers(sock.raw(), 1 << 20);
 
     let mut exts = ExtensionMap::empty();
     for s in secs.iter().filter(|s| s.kind() == "video") {
@@ -309,10 +309,10 @@ pub fn wait_server(sig: &mut Signal, hello: &Value, end: Instant) -> Result<(), 
 /// `refresh` — для сервера: пока через звонок никто не ходит, видеосвязь периодически заводится заново,
 /// а новый участник в простаивающем звонке — повод переподключиться сразу. Так телефон не упирается
 /// в устаревшую подписку видеосервера.
-pub fn run(mut sig: Signal, people: Vec<String>, pipe: UnixDatagram, refresh: bool, mut up: impl FnMut()) -> String {
+pub fn run(mut sig: Signal, people: Vec<String>, pipe: Pipe, refresh: bool, mut up: impl FnMut()) -> String {
     match drive(&mut sig, people, &pipe, refresh, &mut up) { Ok(()) => "видеосвязь завершена".into(), Err(e) => e }
 }
-fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, refresh: bool, up: &mut dyn FnMut()) -> Result<(), String> {
+fn drive(sig: &mut Signal, people: Vec<String>, pipe: &Pipe, refresh: bool, up: &mut dyn FnMut()) -> Result<(), String> {
     sig.call("allocate-consumer", capabilities())?;
     sig.call("update-media-modifiers", json!({"mediaModifiers": {"denoise": true, "denoiseAnn": true}}))?;
     let end = Instant::now() + Duration::from_secs(25);
@@ -332,7 +332,7 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, refresh: bo
     let (t0, mut stat_at, mut sig_at) = (Instant::now(), Instant::now(), Instant::now());
     let mut buf = vec![0u8; 2048];
     pipe.set_nonblocking(true).ok();
-    sys::buffers(pipe.as_raw_fd(), 1 << 20);
+    sys::buffers(pipe.raw(), 1 << 20);
     loop {
         // Всё, что накопила библиотека: пакеты в сеть и события.
         let wait = loop {
@@ -381,8 +381,7 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, refresh: bo
             }
         }
         let ms = wait.saturating_duration_since(now).min(Duration::from_millis(250)).as_micros().div_ceil(1000) as i32;
-        let mut p = [libc::pollfd { fd: m.sock.as_raw_fd(), events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: pipe.as_raw_fd(), events: libc::POLLIN, revents: 0 }];
-        unsafe { libc::poll(p.as_mut_ptr(), 2, ms) };
+        sys::poll(&[(m.sock.raw(), false), (pipe.raw(), false)], ms);
         let now = Instant::now();
         m.rtc.handle_input(Input::Timeout(now)).map_err(|e| e.to_string())?;
         for _ in 0..64 {
@@ -409,7 +408,7 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &UnixDatagram, refresh: bo
 struct State { people: HashSet<String>, known: BTreeMap<String, u8>, cmd_open: bool, subscribe: bool, connected: bool, cseq: i64, got: u32, data: u32, sent: u32, joiner: Joiner, last_data: Option<Instant> }
 impl State {
     /// Одно событие библиотеки; одинаково для обоих мест, где их забираем.
-    fn event(&mut self, e: Event, m: &mut Media, pipe: &UnixDatagram, up: &mut dyn FnMut()) -> Result<(), String> {
+    fn event(&mut self, e: Event, m: &mut Media, pipe: &Pipe, up: &mut dyn FnMut()) -> Result<(), String> {
         match e {
             Event::Connected => { crate::trace!("видео: DTLS готов"); if !self.connected { self.connected = true; up(); } }
             Event::IceConnectionStateChange(s) => { crate::trace!("видео: ICE {s:?}"); if s == str0m::IceConnectionState::Disconnected { return Err("видеосвязь прервалась".into()); } }

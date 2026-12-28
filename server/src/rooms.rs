@@ -7,7 +7,7 @@ use lastcall_core::{noise::Note, sfu, signal::{self, Signal}, vk};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, ToSocketAddrs};
-use std::os::unix::net::UnixDatagram;
+
 use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -155,7 +155,7 @@ fn video_room(app: &Arc<App>, device: i64, mut sig: Signal, hello: Value, stop: 
         }
         if !ok { return Err("звонок не перешёл на видеосервер".into()); }
     }
-    let (ours, theirs) = UnixDatagram::pair().map_err(|e| e.to_string())?;
+    let (ours, theirs) = lastcall_core::sys::Pipe::pair().map_err(|e| e.to_string())?;
     let group = app.new_group();
     let (a, mut ours) = (app.clone(), Some(ours));
     let why = sfu::run(sig, people, theirs, true, move || {

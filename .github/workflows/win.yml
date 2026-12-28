@@ -1,0 +1,105 @@
+# Windows: сборка, снимок окна и проверка через настоящий VK. Сервер работает на Linux в соседней задаче,
+# ссылку и ответ они передают друг другу через временную ветку.
+name: Windows
+on:
+  workflow_dispatch:
+    inputs: { real: { description: "Проверить через VK", default: "yes" } }
+permissions: { contents: write }
+jobs:
+  build:
+    name: Сборка и проверка на Windows
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/setup-nasm@v1
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Wintun
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
+          Expand-Archive wintun.zip -DestinationPath wt
+          "WINTUN_DLL=$PWD\wt\wintun\bin\amd64\wintun.dll" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - run: cargo build --release -p lastcall-win
+      - shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force win | Out-Null
+          Copy-Item target\release\LastCall.exe win\LastCall-Windows.exe
+          Get-Item win\LastCall-Windows.exe | Select-Object Name, Length
+          if (-not (Select-String -Path win\LastCall-Windows.exe -Pattern 'LASTCALL-APP:windows:' -SimpleMatch -Quiet)) { throw "нет метки версии" }
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: win }
+      - name: Снимок окна
+        shell: pwsh
+        run: |
+          Start-Process win\LastCall-Windows.exe
+          Start-Sleep 8
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+          New-Item -ItemType Directory -Force shots | Out-Null
+          $img.Save("$PWD\shots\window.png")
+          Get-Process LastCall-Windows -ErrorAction SilentlyContinue | Stop-Process -Force
+      - name: Проверка через VK
+        if: inputs.real == 'yes'
+        shell: pwsh
+        run: |
+          $branch = "rv-${{ github.run_id }}"
+          $link = $null
+          for ($i = 0; $i -lt 120 -and -not $link; $i++) {
+            git fetch -q origin $branch 2>$null
+            if ($LASTEXITCODE -eq 0) { $link = (git show "origin/${branch}:link.txt" 2>$null) }
+            if (-not $link) { Start-Sleep 10 }
+          }
+          if (-not $link) { throw "сервер не прислал ссылку" }
+          $direct = (curl.exe -s -m 10 https://1.1.1.1/cdn-cgi/trace | Select-String '^ip=').Line
+          "Напрямую: $direct"
+          $p = Start-Process win\LastCall-Windows.exe -ArgumentList "--test", $link.Trim(), "auto", "$PWD\shots\test.log", "150" -PassThru
+          $on = $false
+          for ($i = 0; $i -lt 90; $i++) { Start-Sleep 1; if ((Test-Path shots\test.log) -and (Select-String -Path shots\test.log -Pattern '"connected"' -Quiet)) { $on = $true; break } }
+          Start-Sleep 3
+          $via = (curl.exe -s -m 10 https://1.1.1.1/cdn-cgi/trace | Select-String '^ip=').Line
+          $speed = curl.exe -s -m 25 -o NUL -w "%{speed_download}" "https://speed.cloudflare.com/__down?bytes=30000000"
+          $mbit = [math]::Round([double]$speed * 8 / 1e6, 1)
+          "Через туннель: $via, вниз $mbit Мбит/с"
+          route print -4 | Select-String "128.0.0.0|0.0.0.0 " | Out-String | Write-Output
+          $ok = $on -and $via -and ($via -ne $direct)
+          $res = "connected=$on direct=$direct via=$via mbit=$mbit ok=$ok"
+          $res | Out-File shots\result.txt
+          git config user.name ci; git config user.email ci@localhost
+          git checkout -q -B $branch "origin/$branch"; Copy-Item shots\result.txt result.txt; git add result.txt; git commit -qm "ответ Windows"; git push -q origin $branch
+          Wait-Process -Id $p.Id -Timeout 200 -ErrorAction SilentlyContinue
+          Get-Content shots\test.log | Select-String -NotMatch '"traffic"' | Select-Object -First 40
+          if (-not $ok) { throw "через туннель не пошло" }
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: windows-shots, path: shots }
+  server:
+    name: Сервер для проверки (Linux)
+    if: inputs.real == 'yes'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p lastcall-server
+      - name: Сервер, ссылка в ветку, ждём ответа Windows
+        run: |
+          export LASTCALL_DB=/tmp/lc/s.db LASTCALL_KEY=$(python3 -c 'import os;print(os.urandom(32).hex())'); mkdir -p /tmp/lc
+          sudo -E target/release/lastcall-server run > /tmp/lc/srv.log 2>&1 &
+          sleep 3
+          api() { sudo -E python3 tests/api.py "$1"; }
+          api '{"op":"user_add","name":"Windows","free":true}' >/dev/null
+          for i in $(seq 90); do L=$(api '{"op":"device_link","id":1}' 2>/dev/null | python3 -c 'import json,sys;print(json.load(sys.stdin)["link"])' 2>/dev/null) && break; sleep 2; done
+          [ -n "$L" ] || { cat /tmp/lc/srv.log; exit 1; }
+          B="rv-${{ github.run_id }}"
+          git config user.name ci; git config user.email ci@localhost
+          git checkout -q --orphan "$B"; git rm -rqf . ; echo "$L" > link.txt; git add link.txt; git commit -qm "ссылка для Windows"; git push -q origin "$B"
+          echo "Сервер: $(curl -s -m 10 https://1.1.1.1/cdn-cgi/trace | grep ^ip=)"
+          for i in $(seq 240); do git fetch -q origin "$B" && git show "origin/$B:result.txt" 2>/dev/null && break; sleep 10; done
+          sleep 60
+          cat /tmp/lc/srv.log | tail -30
+          git push -q origin --delete "$B" || true
