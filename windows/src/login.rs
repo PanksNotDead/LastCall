@@ -31,17 +31,30 @@ fn is_calls_home(url: &str) -> bool {
     path.is_empty() || path == "/" || path == "/index.php"
 }
 
-enum Ev { Loaded(String), Said(String) }
+enum Ev { Loaded(String), Said(String), Open(String) }
 
 pub fn run(out: String) -> i32 {
     let el = EventLoopBuilder::<Ev>::with_user_event().build();
     let window = WindowBuilder::new().with_title("Вход в VK — LastCall").with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0)).build(&el).expect("окно");
     let mut ctx = WebContext::new(Some(data_dir()));
-    let (p1, p2) = (el.create_proxy(), el.create_proxy());
+    let (p1, p2, p3) = (el.create_proxy(), el.create_proxy(), el.create_proxy());
+    // Для проверки: LASTCALL_LOGIN_LOG=<файл> — куда записывать адреса страниц.
+    let log = std::env::var("LASTCALL_LOGIN_LOG").ok();
+    let note = move |s: String| if let Some(f) = &log {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(f) { let _ = writeln!(f, "{s}"); }
+    };
+    let (n1, n2, n3) = (note.clone(), note.clone(), note);
     let web = WebViewBuilder::new_with_web_context(&mut ctx)
         .with_url(START)
-        .with_navigation_handler(|u| allowed(&u))
-        .with_on_page_load_handler(move |e, u| { if matches!(e, wry::PageLoadEvent::Finished) { p1.send_event(Ev::Loaded(u)).ok(); } })
+        .with_navigation_handler(move |u| { let ok = allowed(&u); n1(format!("go {ok} {u}")); ok })
+        // Всплывающие окна VK открываем здесь же, а не в отдельном окне.
+        .with_new_window_req_handler(move |u, _| {
+            n2(format!("popup {u}"));
+            if allowed(&u) { p3.send_event(Ev::Open(u)).ok(); }
+            wry::NewWindowResponse::Deny
+        })
+        .with_on_page_load_handler(move |e, u| { if matches!(e, wry::PageLoadEvent::Finished) { n3(format!("loaded {u}")); p1.send_event(Ev::Loaded(u)).ok(); } })
         .with_ipc_handler(move |r| { p2.send_event(Ev::Said(r.body().clone())).ok(); })
         .build(&window)
         .expect("WebView2: установите Microsoft Edge WebView2 Runtime");
@@ -51,6 +64,7 @@ pub fn run(out: String) -> i32 {
         *flow = ControlFlow::Wait;
         match ev {
             Event::UserEvent(Ev::Loaded(u)) if is_calls_home(&u) => { web.evaluate_script(SCRIPT).ok(); }
+            Event::UserEvent(Ev::Open(u)) => { web.load_url(&u).ok(); }
             Event::UserEvent(Ev::Said(s)) => {
                 let v: serde_json::Value = serde_json::from_str(&s).unwrap_or_default();
                 if v.get("login").is_some() {

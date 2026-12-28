@@ -68,9 +68,14 @@ jobs:
           $phys = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress
           "Обычный адрес компьютера: $phys"
           # Вход в VK: окно открывается и показывает страницу VK (сам вход не делаем).
+          $env:LASTCALL_LOGIN_LOG = "$PWD\shots\vk-login.txt"
           $lg = Start-Process win\LastCall-Windows.exe -ArgumentList "--vk-login", "$PWD\shots\vk.json" -PassThru
           Start-Sleep 25
           Shot "vk-login.png"
+          Start-Sleep 30
+          Shot "vk-login-2.png"
+          Remove-Item Env:LASTCALL_LOGIN_LOG
+          Get-Content shots\vk-login.txt -ErrorAction SilentlyContinue
           Stop-Process -Id $lg.Id -Force -ErrorAction SilentlyContinue
           # 1. Без окна: подключение, адрес снаружи, скорость.
           $env:LASTCALL_TRACE = "1"
@@ -107,7 +112,7 @@ jobs:
           $res
           $res | Out-File -Encoding utf8 shots\result.txt
           git config user.name ci; git config user.email ci@localhost
-          git checkout -q -B $branch "origin/$branch"; Copy-Item shots\result.txt, shots\*.png .; git add result.txt *.png; git commit -qm "ответ Windows"; git push -q origin $branch
+          git checkout -q -B $branch "origin/$branch"; Copy-Item shots\*.txt, shots\*.png .; git add *.txt *.png; git commit -qm "ответ Windows"; git push -q origin $branch
           Get-Content shots\test.log | Select-String -NotMatch '"traffic"' | Select-Object -First 20
           if (-not $ok) { throw "проверка не прошла" }
       - if: always()
