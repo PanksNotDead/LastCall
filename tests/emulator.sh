@@ -2,10 +2,13 @@
 # В эмуляторе: приложение владельца показывает настоящий сервер, приложение клиента подключается через стенд.
 set -x; export LC_ALL=C.UTF-8; cd "$(dirname "$0")/.."; mkdir -p shots; IP=$(ip route get 1.1.1.1 | awk '{for(i=1;i<NF;i++)if($i=="src")print $(i+1)}'); D=/tmp/emu; rm -rf $D; mkdir -p $D
 export BIN=$PWD/bin LASTCALL_DB=$D/s.db LASTCALL_RAPI=http://$IP:8080 LASTCALL_FB=http://$IP:8080
-shot() { sleep ${2:-2}; adb exec-out screencap -p > shots/$1.png; }
+shot() { sleep ${2:-2}; calm; adb exec-out screencap -p > shots/$1.png; }
 text() { adb shell uiautomator dump /sdcard/u.xml >/dev/null; adb shell cat /sdcard/u.xml; }
 at() { text | python3 -c 'import re,sys;s=sys.stdin.read();m=re.search(r"(?:text|content-desc)=\"%s[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]" % re.escape(sys.argv[1]),s);a=list(map(int,m.groups())) if m else sys.exit("нет: "+sys.argv[1]);print((a[0]+a[2])//2,(a[1]+a[3])//2)' "$1"; }
-tap() { adb shell input tap $(at "$1"); sleep ${2:-2}; }
+# Медленный эмулятор иногда показывает «Quickstep isn't responding» поверх всего: отвечаем «Wait».
+calm() { for k in 1 2 3; do t=$(text); echo "$t" | grep -q "responding" || return 0; p=$(echo "$t" | python3 -c 'import re,sys;m=re.search(r"text=\"Wait\"[^>]*bounds=\"\[(\d+),(\d+)\]\[(\d+),(\d+)\]",sys.stdin.read());a=list(map(int,m.groups())) if m else [0,0,0,0];print((a[0]+a[2])//2,(a[1]+a[3])//2)'); adb shell input tap $p; sleep 2; done; }
+tap() { calm; adb shell input tap $(at "$1"); sleep ${2:-2}; }
+adb shell settings put global hide_error_dialogs 1 || true
 sudo ip addr replace 198.51.100.1/32 dev lo
 bin/stand -ip $IP > $D/vk.log 2>&1 & sudo -E bin/lastcall-server run > $D/srv.log 2>&1 & sleep 2; sudo chmod -R a+rwX $D
 api() { sudo -E python3 tests/api.py "$1"; }
