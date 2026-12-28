@@ -2,9 +2,12 @@
 //! интерфейс VPN — Wintun, маршруты — системными командами.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-/// Метка версии: по ней сервер узнаёт присланный боту файл.
+/// Метка версии: по ней сервер узнаёт присланный боту файл. Лежит в программе как есть, байтами.
+const MARK_TEXT: &str = concat!("LASTCALL-APP:windows:", env!("CARGO_PKG_VERSION"), ";");
+const fn bytes<const N: usize>(s: &str) -> [u8; N] { let b = s.as_bytes(); let mut a = [0u8; N]; let mut i = 0; while i < N { a[i] = b[i]; i += 1; } a }
 #[used]
-pub static MARK: &str = concat!("LASTCALL-APP:windows:", env!("CARGO_PKG_VERSION"), ";");
+#[no_mangle]
+pub static LASTCALL_MARK: [u8; MARK_TEXT.len()] = bytes::<{ MARK_TEXT.len() }>(MARK_TEXT);
 
 #[cfg(windows)] mod net;
 #[cfg(windows)] mod store;
@@ -13,6 +16,7 @@ pub static MARK: &str = concat!("LASTCALL-APP:windows:", env!("CARGO_PKG_VERSION
 
 #[cfg(windows)]
 fn main() {
+    std::hint::black_box(&LASTCALL_MARK);
     let a: Vec<String> = std::env::args().collect();
     store::cleanup();
     // Проверка без окна: LastCall.exe --test <ссылка> <режим> <журнал> <секунд>
@@ -24,4 +28,4 @@ fn main() {
 }
 
 #[cfg(not(windows))]
-fn main() { eprintln!("LastCall для Windows собирается только под Windows ({})", MARK); }
+fn main() { eprintln!("LastCall для Windows собирается только под Windows ({})", MARK_TEXT); std::hint::black_box(&LASTCALL_MARK); }

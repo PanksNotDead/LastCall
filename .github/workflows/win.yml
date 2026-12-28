@@ -27,7 +27,8 @@ jobs:
           New-Item -ItemType Directory -Force win | Out-Null
           Copy-Item target\release\LastCall.exe win\LastCall-Windows.exe
           Get-Item win\LastCall-Windows.exe | Select-Object Name, Length
-          if (-not (Select-String -Path win\LastCall-Windows.exe -Pattern 'LASTCALL-APP:windows:' -SimpleMatch -Quiet)) { throw "нет метки версии" }
+          $t = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("$PWD\win\LastCall-Windows.exe"))
+          if (-not $t.Contains('LASTCALL-APP:windows:')) { throw "нет метки версии" }
       - uses: actions/upload-artifact@v4
         with: { name: windows, path: win }
       - name: Снимок окна
