@@ -34,6 +34,6 @@ val marker = tasks.register("versionMarker") {
     val dir = layout.buildDirectory.dir("generated/marker")
     val name = "lastcall-admin-" + android.defaultConfig.versionName + "_"
     outputs.dir(dir)
-    doLast { val d = dir.get().asFile; d.deleteRecursively(); d.mkdirs(); java.io.File(d, name).writeText("x") }
+    doLast { val d = dir.get().asFile; d.deleteRecursively(); d.mkdirs(); File(d, name).writeText("x") }
 }
 tasks.named("preBuild") { dependsOn(marker) }
