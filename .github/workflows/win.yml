@@ -55,29 +55,50 @@ jobs:
             if (-not $link) { Start-Sleep 10 }
           }
           if (-not $link) { throw "сервер не прислал ссылку" }
-          $direct = (curl.exe -s -m 10 https://1.1.1.1/cdn-cgi/trace | Select-String '^ip=').Line
+          function Shot($name) {
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $img = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            [System.Drawing.Graphics]::FromImage($img).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $img.Save("$PWD\shots\$name")
+          }
+          function Ip { (curl.exe -s -m 10 https://1.1.1.1/cdn-cgi/trace | Select-String '^ip=').Line }
+          $direct = Ip
           "Напрямую: $direct"
+          # 1. Без окна: подключение, адрес снаружи, скорость.
           $env:LASTCALL_TRACE = "1"
-          $p = Start-Process win\LastCall-Windows.exe -ArgumentList "--test", $link.Trim(), "auto", "$PWD\shots\test.log", "150" -PassThru -RedirectStandardError "$PWD\shots\stderr.txt"
+          $p = Start-Process win\LastCall-Windows.exe -ArgumentList "--test", $link.Trim(), "auto", "$PWD\shots\test.log", "60" -PassThru -RedirectStandardError "$PWD\shots\stderr.txt"
           $on = $false
           for ($i = 0; $i -lt 90; $i++) { Start-Sleep 1; if ((Test-Path shots\test.log) -and (Select-String -Path shots\test.log -Pattern '"connected"' -Quiet)) { $on = $true; break } }
           Start-Sleep 5
           Get-NetIPAddress -InterfaceAlias LastCall -AddressFamily IPv4 -ErrorAction SilentlyContinue | Format-Table IPAddress, PrefixLength, AddressState | Out-String | Write-Output
-          $via = (curl.exe -s -m 10 https://1.1.1.1/cdn-cgi/trace | Select-String '^ip=').Line
+          $via = Ip
           $speed = curl.exe -s -m 25 -o NUL -w "%{speed_download}" "https://speed.cloudflare.com/__down?bytes=30000000"
           $mbit = [math]::Round([double]$speed * 8 / 1e6, 1)
           "Через туннель: $via, вниз $mbit Мбит/с"
           route print -4 | Select-String "128.0.0.0|0.0.0.0 " | Out-String | Write-Output
-          $ok = $on -and $via -and ($via -ne $direct)
-          $res = "connected=$on direct=$direct via=$via mbit=$mbit ok=$ok"
-          $res | Out-File shots\result.txt
+          Wait-Process -Id $p.Id -Timeout 120 -ErrorAction SilentlyContinue
+          $after = Ip
+          "После выхода: $after"
+          # 2. Окно: само подключается (как после перезапуска), снимок подключённого окна.
+          $cfg = "$env:APPDATA\LastCall\settings.json"
+          $j = Get-Content $cfg -Raw | ConvertFrom-Json; $j.on = $true; $j | ConvertTo-Json -Depth 8 | Set-Content $cfg -Encoding utf8
+          $g = Start-Process win\LastCall-Windows.exe -PassThru
+          Start-Sleep 35
+          Shot "window-connected.png"
+          $gui = Ip
+          "Окно подключено: $gui"
+          Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue
+          route delete 0.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null; route delete 128.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null
+          Start-Sleep 2
+          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via)
+          $res = "connected=$on direct=$direct via=$via mbit=$mbit after=$after gui=$gui ok=$ok"
+          $res
+          $res | Out-File -Encoding utf8 shots\result.txt
           git config user.name ci; git config user.email ci@localhost
-          git checkout -q -B $branch "origin/$branch"; Copy-Item shots\result.txt result.txt; git add result.txt; git commit -qm "ответ Windows"; git push -q origin $branch
-          Wait-Process -Id $p.Id -Timeout 200 -ErrorAction SilentlyContinue
-          Get-Content shots\test.log | Select-String -NotMatch '"traffic"' | Select-Object -First 40
-          Get-Content shots\test.log | Select-String '"traffic"' | Select-Object -Last 3
-          Get-Content shots\stderr.txt -ErrorAction SilentlyContinue | Select-String 'сеанс|скачивание|рукопож' | Select-Object -First 30
-          if (-not $ok) { throw "через туннель не пошло" }
+          git checkout -q -B $branch "origin/$branch"; Copy-Item shots\result.txt, shots\*.png .; git add result.txt *.png; git commit -qm "ответ Windows"; git push -q origin $branch
+          Get-Content shots\test.log | Select-String -NotMatch '"traffic"' | Select-Object -First 20
+          if (-not $ok) { throw "проверка не прошла" }
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: windows-shots, path: shots }
@@ -105,6 +126,8 @@ jobs:
           git checkout -q --orphan "$B"; git rm -rqf . ; echo "$L" > link.txt; git add link.txt; git commit -qm "ссылка для Windows"; git push -q origin "$B"
           echo "Сервер: $(curl -s -m 10 https://1.1.1.1/cdn-cgi/trace | grep ^ip=)"
           for i in $(seq 240); do git fetch -q origin "$B" && git show "origin/$B:result.txt" 2>/dev/null && break; sleep 10; done
-          sleep 60
           cat /tmp/lc/srv.log | tail -30
+          # Снимки — в ветку screens-win, временная ветка — прочь.
+          git checkout -q "origin/$B" -- . 2>/dev/null; mkdir -p /tmp/sh && cp *.png result.txt /tmp/sh/ 2>/dev/null || true
+          cd /tmp/sh && git init -q -b screens-win && git add -A && git -c user.name=ci -c user.email=ci@localhost commit -qm "Windows ${GITHUB_SHA::8}" && git push -qf "https://x-access-token:${{ github.token }}@github.com/$GITHUB_REPOSITORY" screens-win; cd -
           git push -q origin --delete "$B" || true
