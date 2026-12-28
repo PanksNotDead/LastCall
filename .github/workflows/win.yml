@@ -57,7 +57,8 @@ jobs:
           if (-not $link) { throw "сервер не прислал ссылку" }
           $direct = (curl.exe -s -m 10 https://1.1.1.1/cdn-cgi/trace | Select-String '^ip=').Line
           "Напрямую: $direct"
-          $p = Start-Process win\LastCall-Windows.exe -ArgumentList "--test", $link.Trim(), "auto", "$PWD\shots\test.log", "150" -PassThru
+          $env:LASTCALL_TRACE = "1"
+          $p = Start-Process win\LastCall-Windows.exe -ArgumentList "--test", $link.Trim(), "auto", "$PWD\shots\test.log", "150" -PassThru -RedirectStandardError "$PWD\shots\stderr.txt"
           $on = $false
           for ($i = 0; $i -lt 90; $i++) { Start-Sleep 1; if ((Test-Path shots\test.log) -and (Select-String -Path shots\test.log -Pattern '"connected"' -Quiet)) { $on = $true; break } }
           Start-Sleep 5
@@ -75,6 +76,7 @@ jobs:
           Wait-Process -Id $p.Id -Timeout 200 -ErrorAction SilentlyContinue
           Get-Content shots\test.log | Select-String -NotMatch '"traffic"' | Select-Object -First 40
           Get-Content shots\test.log | Select-String '"traffic"' | Select-Object -Last 3
+          Get-Content shots\stderr.txt -ErrorAction SilentlyContinue | Select-String 'сеанс|скачивание|рукопож' | Select-Object -First 30
           if (-not $ok) { throw "через туннель не пошло" }
       - if: always()
         uses: actions/upload-artifact@v4
