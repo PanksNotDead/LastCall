@@ -311,8 +311,8 @@ fn press(app: &Arc<App>, chat: i64, msg: i64, data: &str) -> Result<(), String> 
             let k: Keys = v.into_iter().map(|(kind, t)| vec![b(t, format!("app:{kind}"))]).chain([back()]).collect();
             show(app, chat, msg, "Для какого устройства?", k);
         }
-        x if x.starts_with("app:") => {
-            let kind = &x[4..];
+        "app" => {
+            let kind = p.get(1).copied().unwrap_or("");
             let (f, caption) = if kind == "apk" { (app.db.lock().unwrap().get("apk"), "Откройте файл и разрешите установку.") } else {
                 let admin = app.db.lock().unwrap().admins().contains(&chat);
                 let f = app.apps.get(kind).filter(|f| admin || f.kind != "admin").ok_or("Такого файла нет")?;

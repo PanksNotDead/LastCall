@@ -9,6 +9,7 @@ class H(http.server.BaseHTTPRequestHandler):
         b = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}") if self.headers.get("Content-Length") else json.loads(self.chunked())
         m = self.path.split("/")[-1]; r = True
         if m == "getMe": r = {"username": "lc_bot"}
+        elif m == "getFile": r = {"file_path": "docs/" + b["file_id"]}
         elif m == "getUpdates":
             r = []
             try: r.append(updates.get(timeout=1)); 
@@ -16,10 +17,16 @@ class H(http.server.BaseHTTPRequestHandler):
         else: sent.append((m, b)); r = {"message_id": len(sent)}
         o = json.dumps({"ok": True, "result": r}).encode()
         self.send_response(200); self.send_header("Content-Length", str(len(o))); self.end_headers(); self.wfile.write(o)
+    def do_GET(self):
+        # Файлы, присланные боту: «APK» с меткой версии, как в настоящем выпуске.
+        f = self.path.split("/")[-1]
+        o = FILES.get(f, b"")
+        self.send_response(200 if o else 404); self.send_header("Content-Length", str(len(o))); self.end_headers(); self.wfile.write(o)
     def chunked(self):
         o = b""
         while (n := int(self.rfile.readline(), 16)): o += self.rfile.read(n); self.rfile.readline()
         self.rfile.readline(); return o
+FILES = {"F1": b"PK..lib/arm64-v8a/liblastcall.so..assets/lastcall-client-0.3.0_x..PK", "W1": b"MZ..LASTCALL-APP:windows:0.3.0;..", "A1": b"PK..assets/lastcall-admin-0.3.0_..PK", "BAD": b"just bytes"}
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
 d = tempfile.mkdtemp(); B = os.environ.get("BIN", "target/release")
 os.environ.update(LASTCALL_DB=d + "/t.db", LASTCALL_TG=f"http://127.0.0.1:{srv.server_port}", LASTCALL_NO_NAT="1", LASTCALL_RAPI="http://127.0.0.1:9", LASTCALL_FB="http://127.0.0.1:9")
@@ -79,8 +86,17 @@ try:
     ok("привязана" in msg(30, "/start " + c) and user(30)["name"] == "Бабушка", "клиент без Telegram привязан ссылкой")
     ok("не действует" in msg(31, "/start " + c), "ссылка привязки одноразовая")
     ok("бессрочный" in msg(30, "/start") and "buy" not in buttons(30), "бесплатному не предлагают платить")
-    msg(1, "", document={"file_id": "F1", "file_name": "LastCall.apk"}); msg(20, "/start"); ok("apk" in buttons(20), "APK раздаёт бот")
+    ok("Сохранено: Android 0.3.0" in msg(1, "", document={"file_id": "F1", "file_name": "LastCall-arm64-v8a.apk"}), "владелец прислал APK: версия узнана")
+    ok("не файл из выпуска" in msg(1, "", document={"file_id": "BAD", "file_name": "x.apk"}), "чужой APK не принимается")
+    msg(20, "/start"); ok("apk" in buttons(20), "APK раздаёт бот")
+    tap(20, "apk"); ok(any(b.get("document") == "F1" for m, b in sent), "единственный файл бот отдаёт сразу")
     msg(20, "", document={"file_id": "EVIL", "file_name": "x.apk"}); tap(20, "apk"); ok(any(b.get("document") == "F1" for m, b in sent), "клиент не может подменить APK")
+    ok("Windows 0.3.0" in msg(1, "", document={"file_id": "W1", "file_name": "LastCall-Windows.exe"}).replace("Сохранено: ", ""), "владелец прислал программу для Windows")
+    msg(1, "", document={"file_id": "A1", "file_name": "LastCall-Admin.apk"})
+    t = tap(20, "apk"); ok("Для какого устройства" in t and "app:windows" in buttons(20) and "app:admin" not in buttons(20), "клиент выбирает Android или Windows, админки не видит")
+    tap(20, "app:admin"); ok(not any(b.get("document") == "A1" for m, b in sent), "админку клиенту не отдать")
+    msg(1, "/start"); tap(1, "apk"); ok("app:admin" in buttons(1), "владельцу доступна и админка")
+    ok(any(a["kind"] == "windows" and a["version"] == "0.3.0" for a in call({"op": "state"})["server"]["apps"]), "админка видит файлы на сервере")
     ok("устарела" in tap(20, "zzz") and "Такого тарифа" in tap(20, "o:99:1") and "Такого тарифа" in tap(20, "o:1:-5"), "поддельные кнопки отклоняются")
     try: call({"op": "state"}, "чужой".encode().hex()); ok(False, "API без ключа")
     except SystemExit as e: ok("запрещён" in str(e), "API без ключа закрыт")
