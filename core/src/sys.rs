@@ -47,9 +47,29 @@ impl Pipe {
 #[cfg(unix)] impl Raw for Pipe { fn raw(&self) -> Fd { use std::os::fd::AsRawFd; self.0.as_raw_fd() } }
 #[cfg(windows)] impl Raw for Pipe { fn raw(&self) -> Fd { use std::os::windows::io::AsRawSocket; self.0.as_raw_socket() } }
 
-/// Интерфейс VPN: на Linux и Android — дескриптор TUN, на Windows — конец трубы к потокам Wintun.
+/// Интерфейс VPN: на Linux и Android — дескриптор TUN.
 #[cfg(unix)] pub type Tun = std::os::fd::OwnedFd;
-#[cfg(windows)] pub type Tun = Pipe;
+#[cfg(unix)] pub type TunRef = Fd;
+#[cfg(unix)] pub fn tun_ref(t: &Tun) -> TunRef { t.raw() }
+#[cfg(unix)] pub fn tun_read(t: &TunRef, b: &mut [u8]) -> io::Result<usize> { read(*t, b) }
+#[cfg(unix)] pub fn tun_write(t: &TunRef, b: &[u8]) -> io::Result<usize> { write(*t, b) }
+
+/// На Windows интерфейс — кольца Wintun в памяти: пакеты читаются и пишутся без системных вызовов,
+/// а цикл обмена будит сокет-звонок, только когда очередь из пустой стала непустой.
+#[cfg(windows)]
+pub trait Device: Send + Sync {
+    /// Следующий пакет или WouldBlock.
+    fn recv(&self, b: &mut [u8]) -> io::Result<usize>;
+    fn send(&self, b: &[u8]) -> io::Result<usize>;
+    /// Сокет, который становится читаемым, когда пришли пакеты.
+    fn fd(&self) -> Fd;
+}
+#[cfg(windows)] pub type Tun = std::sync::Arc<dyn Device>;
+#[cfg(windows)] pub type TunRef = Tun;
+#[cfg(windows)] impl Raw for Tun { fn raw(&self) -> Fd { self.fd() } }
+#[cfg(windows)] pub fn tun_ref(t: &Tun) -> TunRef { t.clone() }
+#[cfg(windows)] pub fn tun_read(t: &TunRef, b: &mut [u8]) -> io::Result<usize> { t.recv(b) }
+#[cfg(windows)] pub fn tun_write(t: &TunRef, b: &[u8]) -> io::Result<usize> { t.send(b) }
 
 #[cfg(unix)]
 mod imp {

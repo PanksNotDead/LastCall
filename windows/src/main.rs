@@ -9,6 +9,8 @@ const fn bytes<const N: usize>(s: &str) -> [u8; N] { let b = s.as_bytes(); let m
 #[no_mangle]
 pub static LASTCALL_MARK: [u8; MARK_TEXT.len()] = bytes::<{ MARK_TEXT.len() }>(MARK_TEXT);
 
+#[cfg(windows)] mod fence;
+#[cfg(windows)] mod login;
 #[cfg(windows)] mod net;
 #[cfg(windows)] mod store;
 #[cfg(windows)] mod core;
@@ -19,6 +21,8 @@ fn main() {
     std::hint::black_box(&LASTCALL_MARK);
     let a: Vec<String> = std::env::args().collect();
     store::cleanup();
+    // Вход в VK — отдельным окном: LastCall.exe --vk-login <файл ответа>
+    if a.get(1).map(|s| s.as_str()) == Some("--vk-login") { std::process::exit(login::run(a.get(2).cloned().unwrap_or_default())); }
     // Проверка без окна: LastCall.exe --test <ссылка> <режим> <журнал> <секунд>
     if a.get(1).map(|s| s.as_str()) == Some("--test") {
         let code = core::test(a.get(2).cloned().unwrap_or_default(), a.get(3).cloned().unwrap_or("auto".into()), a.get(4).cloned().unwrap_or("lastcall-test.log".into()), a.get(5).and_then(|s| s.parse().ok()).unwrap_or(60));

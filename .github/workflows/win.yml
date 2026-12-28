@@ -65,6 +65,13 @@ jobs:
           function Ip { (curl.exe -s -m 10 https://1.1.1.1/cdn-cgi/trace | Select-String '^ip=').Line }
           $direct = Ip
           "Напрямую: $direct"
+          $phys = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway } | Select-Object -First 1).IPv4Address.IPAddress
+          "Обычный адрес компьютера: $phys"
+          # Вход в VK: окно открывается и показывает страницу VK (сам вход не делаем).
+          $lg = Start-Process win\LastCall-Windows.exe -ArgumentList "--vk-login", "$PWD\shots\vk.json" -PassThru
+          Start-Sleep 20
+          Shot "vk-login.png"
+          Stop-Process -Id $lg.Id -Force -ErrorAction SilentlyContinue
           # 1. Без окна: подключение, адрес снаружи, скорость.
           $env:LASTCALL_TRACE = "1"
           $p = Start-Process win\LastCall-Windows.exe -ArgumentList "--test", $link.Trim(), "auto", "$PWD\shots\test.log", "60" -PassThru -RedirectStandardError "$PWD\shots\stderr.txt"
@@ -76,6 +83,9 @@ jobs:
           $speed = curl.exe -s -m 25 -o NUL -w "%{speed_download}" "https://speed.cloudflare.com/__down?bytes=30000000"
           $mbit = [math]::Round([double]$speed * 8 / 1e6, 1)
           "Через туннель: $via, вниз $mbit Мбит/с"
+          # Защита от утечек: чужая программа, привязанная к обычной сети, наружу выйти не должна.
+          $leak = (curl.exe -s -m 8 --interface $phys https://1.1.1.1/cdn-cgi/trace | Select-String '^ip=').Line
+          "Мимо VPN: '$leak' (должно быть пусто)"
           route print -4 | Select-String "128.0.0.0|0.0.0.0 " | Out-String | Write-Output
           Wait-Process -Id $p.Id -Timeout 120 -ErrorAction SilentlyContinue
           $after = Ip
@@ -89,10 +99,11 @@ jobs:
           $gui = Ip
           "Окно подключено: $gui"
           Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue
+          Start-Sleep 3
           route delete 0.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null; route delete 128.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null
           Start-Sleep 2
-          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via)
-          $res = "connected=$on direct=$direct via=$via mbit=$mbit after=$after gui=$gui ok=$ok"
+          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak)
+          $res = "connected=$on direct=$direct via=$via mbit=$mbit leak=$leak after=$after gui=$gui ok=$ok"
           $res
           $res | Out-File -Encoding utf8 shots\result.txt
           git config user.name ci; git config user.email ci@localhost

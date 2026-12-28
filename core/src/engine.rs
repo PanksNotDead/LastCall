@@ -340,12 +340,12 @@ impl Engine {
     }
 
     fn read_tun(&mut self, now: Instant) {
-        let Some(fd) = self.tun.as_ref().map(|t| t.raw()) else { return };
+        let Some(fd) = self.tun.as_ref().map(sys::tun_ref) else { return };
         for _ in 0..64 {
             let mut b = self.fresh();
             b.clear();
             b.resize(BUF - wire::TAG, 0);
-            match sys::read(fd, &mut b[BODY..]) {
+            match sys::tun_read(&fd, &mut b[BODY..]) {
                 Ok(n) if n >= 20 => {
                     b.truncate(BODY + n);
                     let p = &b[BODY..];
@@ -468,7 +468,7 @@ impl Engine {
                 // Клиент не может подставить чужой адрес.
                 if self.server && u32::from_be_bytes(d[12..16].try_into().unwrap()) != s.ip { return; }
                 s.rx += d.len() as u64;
-                if let Some(t) = &self.tun { sys::write(t.raw(), d).ok(); }
+                if let Some(t) = &self.tun { sys::tun_write(&sys::tun_ref(t), d).ok(); }
             }
             wire::T_PING => { let d = m.data.to_vec(); if l.sid == sid { self.frame(i, wire::T_PONG, &d, now); } }
             wire::T_PONG if m.data.len() == 8 => {

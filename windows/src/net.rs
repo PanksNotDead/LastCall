@@ -1,11 +1,13 @@
-//! Интерфейс VPN на Windows: адаптер Wintun, мост к ядру через трубу на 127.0.0.1 и маршруты.
+//! Интерфейс VPN на Windows: адаптер Wintun, кольца которого ядро читает и пишет напрямую, и маршруты.
 //! Весь IPv4 уходит в туннель двумя половинами (0/1 и 128/1), а сокеты к VK привязаны
 //! к обычному интерфейсу (IP_UNICAST_IF), поэтому связь не замыкается сама на себя.
-use lastcall_core::sys::{self, Pipe};
-use std::net::{IpAddr, Ipv4Addr};
+use lastcall_core::sys::{self, Device, Fd, Raw, Tun};
+use std::collections::VecDeque;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use wintun::{Adapter, Session, Wintun};
+use std::sync::{Arc, Mutex};
+use wintun::{Adapter, Packet, Session, Wintun};
 
 static DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/wintun.dll"));
 const GATEWAY: &str = "10.77.0.1";
@@ -32,9 +34,9 @@ impl Net {
         Ok(Net { _wintun: w, adapter, session: None, ip: String::new(), routed: false })
     }
 
-    /// Поднимает интерфейс с адресом от сервера. Возвращает конец трубы для ядра,
-    /// или None, если интерфейс уже был с этим адресом (переподключение без разрыва соединений).
-    pub fn up(&mut self, ip: &str) -> Result<Option<Pipe>, String> {
+    /// Поднимает интерфейс с адресом от сервера. Возвращает интерфейс для ядра,
+    /// или None, если он уже был с этим адресом (переподключение без разрыва соединений).
+    pub fn up(&mut self, ip: &str) -> Result<Option<Tun>, String> {
         if self.session.is_some() && self.ip == ip { return Ok(None); }
         self.close();
         let addr: Ipv4Addr = ip.parse().map_err(|_| "сервер дал непонятный адрес".to_string())?;
@@ -42,34 +44,18 @@ impl Net {
         self.adapter.set_mtu(lastcall_core::wire::MTU).ok();
         self.adapter.set_dns_servers(&[IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8))]).ok();
         let session = Arc::new(self.adapter.start_session(wintun::MAX_RING_CAPACITY).map_err(|e| format!("сеанс Wintun: {e}"))?);
-        let (ours, theirs) = Pipe::pair().map_err(|e| e.to_string())?;
         let stop = Arc::new(AtomicBool::new(false));
-        let bridge = Arc::new(theirs);
-        // Из системы в ядро.
+        let dev = Arc::new(Ring::new(session.clone())?);
+        // Поток ждёт пакеты от системы и складывает их в очередь; копирования через сокеты нет.
         {
-            let (s, b, stop) = (session.clone(), bridge.clone(), stop.clone());
-            std::thread::Builder::new().name("wintun-in".into()).spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    match s.receive_blocking() { Ok(p) => { b.send(p.bytes()).ok(); } Err(_) => break }
-                }
-            }).map_err(|e| e.to_string())?;
-        }
-        // Из ядра в систему.
-        {
-            let (s, b, stop) = (session.clone(), bridge.clone(), stop.clone());
-            b.set_read_timeout(Some(std::time::Duration::from_millis(500))).ok();
-            std::thread::Builder::new().name("wintun-out".into()).spawn(move || {
-                let mut buf = vec![0u8; 65536];
-                while !stop.load(Ordering::Relaxed) {
-                    let Ok(n) = b.recv(&mut buf) else { continue };
-                    if n == 0 { continue; }
-                    if let Ok(mut p) = s.allocate_send_packet(n as u16) { p.bytes_mut().copy_from_slice(&buf[..n]); s.send_packet(p); }
-                }
+            let (s, d, stop) = (session.clone(), dev.clone(), stop.clone());
+            std::thread::Builder::new().name("wintun".into()).spawn(move || {
+                while !stop.load(Ordering::Relaxed) { match s.receive_blocking() { Ok(p) => d.push(p), Err(_) => break } }
             }).map_err(|e| e.to_string())?;
         }
         self.session = Some((session, stop));
         self.ip = ip.into();
-        Ok(Some(ours))
+        Ok(Some(dev))
     }
 
     /// Весь интернет — в туннель.
@@ -90,6 +76,8 @@ impl Net {
         self.routed = false;
     }
     pub fn index(&self) -> u32 { self.adapter.get_adapter_index().unwrap_or(0) }
+    /// LUID адаптера — для фильтров защиты от утечек.
+    pub fn luid(&self) -> u64 { unsafe { self.adapter.get_luid().Value } }
     pub fn close(&mut self) {
         self.unroute();
         if let Some((s, stop)) = self.session.take() { stop.store(true, Ordering::Relaxed); s.shutdown().ok(); }
@@ -137,4 +125,41 @@ fn set_address(index: u32, ip: Ipv4Addr) -> Result<(), String> {
         if r != 0 && r != 5010 { return Err(format!("адрес интерфейса: ошибка {r}")); }
     }
     Ok(())
+}
+
+/// Кольца Wintun как интерфейс для ядра. Пришедшие пакеты лежат в очереди как есть (в памяти Wintun);
+/// цикл обмена будит байт в сокет, только когда очередь из пустой стала непустой.
+struct Ring { session: Arc<Session>, queue: Mutex<VecDeque<Packet>>, tx: UdpSocket, rx: UdpSocket }
+impl Ring {
+    fn new(session: Arc<Session>) -> Result<Ring, String> {
+        let rx = UdpSocket::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        let tx = UdpSocket::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+        tx.connect(rx.local_addr().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        rx.set_nonblocking(true).ok();
+        tx.set_nonblocking(true).ok();
+        Ok(Ring { session, queue: Mutex::new(VecDeque::with_capacity(1024)), tx, rx })
+    }
+    fn push(&self, p: Packet) {
+        let mut q = self.queue.lock().unwrap();
+        // Ядро не успевает — старое выбрасываем, как переполненный сетевой буфер.
+        if q.len() >= 4096 { q.pop_front(); }
+        q.push_back(p);
+        if q.len() == 1 { self.tx.send(&[1]).ok(); }
+    }
+}
+impl Device for Ring {
+    fn recv(&self, b: &mut [u8]) -> io::Result<usize> {
+        let mut q = self.queue.lock().unwrap();
+        match q.pop_front() {
+            Some(p) => { let d = p.bytes(); let n = d.len().min(b.len()); b[..n].copy_from_slice(&d[..n]); Ok(n) }
+            None => { let mut x = [0u8; 64]; while self.rx.recv(&mut x).is_ok() {} Err(io::ErrorKind::WouldBlock.into()) }
+        }
+    }
+    fn send(&self, b: &[u8]) -> io::Result<usize> {
+        let mut p = self.session.allocate_send_packet(b.len() as u16).map_err(|e| io::Error::other(e.to_string()))?;
+        p.bytes_mut().copy_from_slice(b);
+        self.session.send_packet(p);
+        Ok(b.len())
+    }
+    fn fd(&self) -> Fd { self.rx.raw() }
 }
