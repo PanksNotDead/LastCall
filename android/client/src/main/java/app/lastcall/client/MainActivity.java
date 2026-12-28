@@ -16,7 +16,8 @@ import app.lastcall.ui.Ui;
 /** Главный экран. */
 public final class MainActivity extends Activity {
     private Prefs prefs;
-    private LinearLayout box;
+    private LinearLayout box, upd;
+    private boolean shownInstall;
     private Dial dial;
     private TextView status, detail, until;
 
@@ -73,6 +74,7 @@ public final class MainActivity extends Activity {
         String vk = vkName();
         Ui.row(c, "Аккаунт VK", vk.isEmpty() ? "Не нужен, пока VK пускает гостей. Войти" : vk, Ui.TEXT, this::account);
         Ui.row(c, "Вставить новую ссылку", "Из буфера обмена", Ui.TEXT, this::paste);
+        upd = Ui.card(box);
         refresh();
     }
     private void welcome() {
@@ -139,9 +141,44 @@ public final class MainActivity extends Activity {
             return;
         } if (r == 2 && code == RESULT_OK) Tunnel.start(this); else if (r == 2) Ui.toast(this, "Без разрешения на VPN подключиться нельзя"); }
 
+    /** Вид файла для этого телефона: по папке, из которой загружена библиотека ядра. */
+    private String kind() {
+        String d = getApplicationInfo().nativeLibraryDir;
+        return d.contains("arm64") ? "android-arm64" : d.contains("x86_64") ? "android-x86_64" : d.contains("arm") ? "android-armv7" : "android-arm64";
+    }
+    /** Версия на сервере новее нашей — или пусто. */
+    private String offered() {
+        try {
+            org.json.JSONObject a = new org.json.JSONObject(prefs.serverApps()).optJSONObject(kind());
+            String v = a == null ? "" : a.optString("version");
+            return !v.isEmpty() && app.lastcall.ui.Update.newer(v, app.lastcall.ui.Update.version(this)) ? v : "";
+        } catch (Exception e) { return ""; }
+    }
+    private void update() {
+        Tunnel.State s = Tunnel.state;
+        if (s.downloading) return;
+        if (s.dlReady != null && s.dlReady.isFile()) { app.lastcall.ui.Update.install(this, s.dlReady); return; }
+        if (s.phase != Tunnel.ON) { Ui.toast(this, "Обновление скачивается через LastCall: сначала подключитесь"); return; }
+        java.io.File f = new java.io.File(app.lastcall.ui.Update.dir(this), "LastCall-" + offered() + ".apk");
+        s.dlError = ""; s.dlDone = 0; s.dlTotal = 0;
+        if (!Core.download(kind(), f.getPath())) { Ui.toast(this, "Сначала подключитесь"); return; }
+        s.downloading = true;
+        refresh();
+    }
     private void refresh() {
         if (dial == null) return;
         Tunnel.State s = Tunnel.state;
+        if (upd != null) {
+            upd.removeAllViews();
+            String v = offered();
+            upd.setVisibility(v.isEmpty() ? View.GONE : View.VISIBLE);
+            if (!v.isEmpty()) {
+                String sub = s.downloading ? "Скачиваем: " + (s.dlTotal > 0 ? s.dlDone * 100 / s.dlTotal + " %" : "начинаем") : s.dlReady != null && s.dlReady.isFile() ? "Скачано. Нажмите, чтобы установить" : !s.dlError.isEmpty() ? "Не получилось: " + s.dlError + ". Нажмите, чтобы повторить" : "Сейчас " + app.lastcall.ui.Update.version(this) + ". Нажмите, чтобы скачать через LastCall";
+                Ui.row(upd, "Обновление до " + v, sub, Ui.GOOD, this::update);
+            }
+            // Скачали, пока экран открыт, — сразу предлагаем установить.
+            if (s.dlReady != null && s.dlReady.isFile() && !shownInstall) { shownInstall = true; app.lastcall.ui.Update.install(this, s.dlReady); }
+        }
         dial.phase(s.phase);
         status.setText(s.phase == Tunnel.OFF ? "Не подключено" : s.text);
         status.setTextColor(s.phase == Tunnel.ON ? Ui.GOOD : s.phase == Tunnel.DENIED ? Ui.BAD : Ui.TEXT);

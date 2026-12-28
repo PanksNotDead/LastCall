@@ -22,6 +22,9 @@ final class Prefs {
     /** Свежие приглашения в звонки: старые в ссылке могли закрыться. */
     String calls() { return p.getString("calls", "[]"); }
     void calls(String v) { p.edit().putString("calls", v).apply(); }
+    /** Что лежит на сервере для скачивания: JSON вида {"android-arm64": {"version": …}}. */
+    String serverApps() { return p.getString("server_apps", "{}"); }
+    void serverApps(String v) { p.edit().putString("server_apps", v).apply(); }
     long until() { return p.getLong("until", 0); }
     void until(long v) { p.edit().putLong("until", v).apply(); }
     /** Аккаунт VK (JSON ядра) или пусто. */

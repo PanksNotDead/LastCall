@@ -15,6 +15,9 @@ pub fn tracing() -> bool { static ON: std::sync::OnceLock<bool> = std::sync::Onc
 #[macro_export]
 macro_rules! trace { ($($a:tt)*) => { if $crate::tracing() { eprintln!("[trace] {}", format!($($a)*)); } } }
 
+/// SHA-256 в шестнадцатеричном виде.
+pub fn sha256(data: &[u8]) -> String { hex(ring::digest::digest(&ring::digest::SHA256, data).as_ref()) }
+
 pub fn random<const N: usize>() -> [u8; N] {
     use ring::rand::SecureRandom;
     let mut b = [0u8; N];

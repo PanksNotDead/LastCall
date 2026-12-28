@@ -19,6 +19,13 @@ pkill -9 -x lastcall-server; sleep 2; ip netns exec srv $BIN/lastcall-server run
 sleep 3; alive && ok "перезапуск сервера" || no "перезапуск сервера"
 ip netns exec cli curl -s http://10.9.0.1:8080/forget; sleep 30; [ "$(link)" != "$L" ] && alive 20 && ok "VK закрыл звонки: созданы новые" || no "новые звонки"
 api '{"op":"user_edit","id":1,"blocked":true}' >/dev/null; for i in $(seq 60); do grep -q denied $W/cli.log && break; sleep 1; done; grep -q denied $W/cli.log && ok "блокировка отключает за $i с" || no "блокировка"
+echo "Обновление через туннель"; pkill -x lastcall-cli; start
+mkdir -p $W/apps; head -c 2500000 /dev/urandom > $W/apps/windows; printf '9.9.9\nLastCall.exe\nfileid\n' > $W/apps/windows.txt
+pkill -9 -x lastcall-server; sleep 2; ip netns exec srv $BIN/lastcall-server run >> $W/srv.log 2>&1 & sleep 3
+LASTCALL_DOWNLOAD=windows:$W/got.bin cli relay; for i in $(seq 90); do grep -q '"downloaded"\|"downloadfailed"' $W/cli.log && break; sleep 1; done
+grep -q '"version":"9.9.9"' $W/cli.log && ok "версия в приветствии" || no "версия в приветствии"
+cmp -s $W/apps/windows $W/got.bin && ok "файл 2,5 МБ скачан за ${i} с" || { no "файл не скачан"; grep -i download $W/cli.log | tail -3; }
+pkill -x lastcall-cli; sleep 1
 echo "Режим Б"; start; cli video; alive 5 && ok "связь" || no "связь"; fast "вниз" -R ${MIN_VIDEO:-9}; fast "вверх" "" ${MIN_VIDEO:-9}
 echo "VK запретил соединять ретрансляторы"; start -no-relay; cli auto 60; alive 5 && grep -q '"mode":"video"' $W/cli.log && ok "сам перешёл на видео" || no "переход на видео"
 echo "VK закрыл гостевой вход"; STAND_ARGS=-no-guests tests/net.sh up; api '{"op":"user_add","name":"Тест","free":true}' >/dev/null; sleep 4

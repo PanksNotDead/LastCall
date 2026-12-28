@@ -33,14 +33,14 @@ CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT NOT NULL, tg 
 CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY AUTOINCREMENT, user INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, token TEXT NOT NULL UNIQUE, key BLOB, hw TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '',
  room_v TEXT NOT NULL DEFAULT '', room_b TEXT NOT NULL DEFAULT '', seen INTEGER NOT NULL DEFAULT 0, rx INTEGER NOT NULL DEFAULT 0, tx INTEGER NOT NULL DEFAULT 0, reset_at INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY AUTOINCREMENT, user INTEGER NOT NULL, kind TEXT NOT NULL, devices INTEGER NOT NULL, months INTEGER NOT NULL, amount INTEGER NOT NULL, from_balance INTEGER NOT NULL DEFAULT 0,
- status TEXT NOT NULL, created INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, decided INTEGER NOT NULL DEFAULT 0, credit INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL DEFAULT 0, bonus INTEGER NOT NULL DEFAULT 0, nagged INTEGER NOT NULL DEFAULT 0);
+ status TEXT NOT NULL, created INTEGER NOT NULL, claimed INTEGER NOT NULL DEFAULT 0, decided INTEGER NOT NULL DEFAULT 0, credit INTEGER NOT NULL DEFAULT 0, added INTEGER NOT NULL DEFAULT 0, bonus INTEGER NOT NULL DEFAULT 0, nagged INTEGER NOT NULL DEFAULT 0, gift INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS hardware(hw TEXT PRIMARY KEY, user INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, user INTEGER NOT NULL, delta INTEGER NOT NULL, why TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS pay_user ON payments(user, status);
 ";
 /// Настройки, которые можно менять из админки, и их начальные значения.
 pub const SETTINGS: [(&str, &str); 12] = [
-    ("price_first", "250"), ("price_more", "100"), ("max_devices", "5"), ("trial_days", "2"), ("ref_on", "1"), ("ref_bonus", "50"), ("ref_days", "3"),
+    ("price_first", "250"), ("price_more", "100"), ("max_devices", "5"), ("trial_days", "2"), ("ref_on", "1"), ("ref_inviter_days", "7"), ("ref_days", "3"),
     ("credit_hours", "24"), ("sbp_bank", ""), ("sbp_name", ""), ("support", ""), ("bot_token", ""),
 ];
 
@@ -65,7 +65,7 @@ impl User {
 #[derive(Debug, PartialEq)]
 pub enum Claim { Credit(i64), Wait(&'static str) }
 #[derive(Debug, Default)]
-pub struct Confirmed { pub already: bool, pub user: User, pub inviter: Option<User>, pub bonus: i64, pub bonus_days: i64 }
+pub struct Confirmed { pub already: bool, pub user: User, pub inviter: Option<User>, pub inviter_days: i64, pub bonus_days: i64 }
 
 impl Db {
     pub fn open(path: &str) -> Res<Self> {
@@ -74,7 +74,7 @@ impl Db {
         c.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA cache_size=-1000;").map_err(e)?;
         c.execute_batch(SCHEMA).map_err(e)?;
         // Поля, добавленные в версии 0.2: в старой базе их нет, ошибку «уже есть» пропускаем.
-        for q in ["ALTER TABLE users ADD COLUMN payer TEXT NOT NULL DEFAULT ''", "ALTER TABLE users ADD COLUMN asking TEXT NOT NULL DEFAULT ''"] { let _ = c.execute(q, []); }
+        for q in ["ALTER TABLE users ADD COLUMN payer TEXT NOT NULL DEFAULT ''", "ALTER TABLE users ADD COLUMN asking TEXT NOT NULL DEFAULT ''", "ALTER TABLE payments ADD COLUMN gift INTEGER NOT NULL DEFAULT 0"] { let _ = c.execute(q, []); }
         Ok(Db { c })
     }
     /// Целая копия базы, даже если сервер сейчас работает.
@@ -249,6 +249,8 @@ impl Db {
             let total = d.price(devices) * months;
             let from = u.balance.clamp(0, total);
             let mut amount = total - from;
+            // Не хватает меньше рубля — прощаем: не заставлять же переводить копейки.
+            if amount > 0 && amount < 100 && from > 0 { amount = 0; }
             // Остаток меньше 100 ₽ не дробим: полностью оплаченное с баланса идёт без перевода.
             if amount > 0 {
                 let mut s = d.c.prepare("SELECT amount FROM payments WHERE status IN('new','claimed')").map_err(e)?;
@@ -311,10 +313,10 @@ impl Db {
         // Бонусы — только за первую оплату деньгами.
         let bonus = first && p.amount > 0 && u.ref_by != 0 && self.num("ref_on") == 1 && self.user(u.ref_by).is_ok();
         if bonus {
-            out.bonus_days = self.num("ref_days");
-            out.bonus = self.num("ref_bonus") * 100;
+            out.bonus_days = self.num("ref_days").max(0);
             until += out.bonus_days * DAY;
-            self.balance(u.ref_by, out.bonus, &format!("друг оплатил, №{}", p.id))?;
+            out.inviter_days = self.gift_days(u.ref_by, self.num("ref_inviter_days"))?;
+            self.run("UPDATE payments SET gift=? WHERE id=?", [out.inviter_days, p.id])?;
             out.inviter = Some(self.user(u.ref_by)?);
         }
         self.run("UPDATE users SET until=?, devices=?, credit_used=0, credit_until=0 WHERE id=?", [until, p.devices, u.id])?;
@@ -322,6 +324,14 @@ impl Db {
         self.run("UPDATE payments SET status='confirmed', decided=?, added=?, bonus=? WHERE id=?", params![t, until - start, bonus, p.id])?;
         out.user = self.user(u.id)?;
         Ok(out)
+    }
+    /// Дни пригласившему: продлевают подписку (с сегодняшнего дня, если она кончилась). Возвращает, сколько добавлено.
+    fn gift_days(&self, id: i64, days: i64) -> Res<i64> {
+        let u = self.user(id)?;
+        if u.free || days == 0 { return Ok(0); }
+        let until = if days > 0 { u.until.max(now()) + days * DAY } else { (u.until + days * DAY).max(now().min(u.until)) };
+        self.run("UPDATE users SET until=? WHERE id=?", [until, id])?;
+        Ok(days)
     }
     /// «Не пришло»: доступ в кредит закрывается, списанное с баланса возвращается.
     pub fn reject(&mut self, pid: i64) -> Res<User> {
@@ -351,7 +361,7 @@ impl Db {
             let u = d.user(p.user)?;
             d.run("UPDATE users SET until=? WHERE id=?", [(u.until - p.added).max(now()), u.id])?;
             d.balance(u.id, p.amount + p.from_balance, &format!("возврат, №{pid}"))?;
-            if p.bonus && d.user(u.ref_by).is_ok() { d.balance(u.ref_by, -d.num("ref_bonus") * 100, &format!("друг вернул оплату, №{pid}"))?; }
+            if p.bonus && d.user(u.ref_by).is_ok() { let g: i64 = d.c.query_row("SELECT gift FROM payments WHERE id=?", [pid], |r| r.get(0)).unwrap_or(0); d.gift_days(u.ref_by, -g)?; }
             d.run("UPDATE payments SET status='refunded', decided=? WHERE id=?", [now(), pid])?;
             d.user(u.id)
         })
@@ -466,18 +476,33 @@ mod tests {
         assert_eq!(d.user(a.id).unwrap().balance, 0);
         let c = d.cash(b.id, 1, 1).unwrap();
         assert!(near(c.user.until, add_months(now(), 1) + 3 * DAY));
-        assert_eq!(d.user(a.id).unwrap().balance, 5000);
+        // Пригласившему — дни, а не деньги; подписки не было, так что считаем от сегодня.
+        assert!(near(d.user(a.id).unwrap().until, now() + 7 * DAY) && d.user(a.id).unwrap().balance == 0);
         assert!(d.cash(b.id, 1, 1).unwrap().inviter.is_none());
-        assert_eq!((d.user(a.id).unwrap().balance, d.invited(a.id)), (5000, (1, 1)));
+        assert!(near(d.user(a.id).unwrap().until, now() + 7 * DAY) && d.invited(a.id) == (1, 1));
         let first = d.payments(None, 10).unwrap().last().unwrap().id;
         let u = d.refund(first).unwrap();
-        assert_eq!((u.balance, d.user(a.id).unwrap().balance), (25000, 0));
+        assert_eq!(u.balance, 25000);
+        assert!(d.user(a.id).unwrap().until <= now() + 5);
         assert!(d.refund(first).is_err());
         // Баланса хватает на месяц: без перевода и подтверждения.
         let p = d.order(b.id, 1, 1).unwrap();
         assert_eq!((p.amount, p.kind.as_str()), (0, "balance"));
         d.confirm(p.id).unwrap();
         assert_eq!(d.user(b.id).unwrap().balance, 0);
+    }
+    #[test]
+    fn forgives_less_than_a_ruble() {
+        let mut d = db();
+        let u = d.add_user("a", 1, false, 0).unwrap();
+        d.balance(u.id, 24950, "тест").unwrap();
+        let p = d.order(u.id, 1, 1).unwrap();
+        assert_eq!((p.amount, p.from_balance, p.kind.as_str()), (0, 24950, "balance"));
+        d.confirm(p.id).unwrap();
+        assert!(d.user(u.id).unwrap().balance == 0 && near(d.user(u.id).unwrap().until, add_months(now(), 1)));
+        d.balance(u.id, 24800, "тест").unwrap();
+        assert_eq!(d.order(u.id, 1, 1).unwrap().from_balance, 24800);
+        assert!(d.order(u.id, 1, 1).unwrap().amount > 0);
     }
     #[test]
     fn no_shrinking_while_active() {

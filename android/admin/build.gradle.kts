@@ -10,6 +10,8 @@ android {
         versionName = "0.2.2"
     }
     sourceSets["main"].java.srcDir("../ui")
+    // Метка версии внутри APK: по ней сервер узнаёт присланный боту файл (имя файла в архиве не сжимается).
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/marker"))
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     signingConfigs {
         System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotEmpty() }?.let { f ->
@@ -27,3 +29,11 @@ android {
     packaging { resources { excludes += "META-INF/**" } }
 }
 dependencies { implementation("com.github.mwiede:jsch:2.28.2") }
+
+val marker = tasks.register("versionMarker") {
+    val dir = layout.buildDirectory.dir("generated/marker")
+    val name = "lastcall-admin-" + android.defaultConfig.versionName + "_"
+    outputs.dir(dir)
+    doLast { val d = dir.get().asFile; d.deleteRecursively(); d.mkdirs(); java.io.File(d, name).writeText("x") }
+}
+tasks.named("preBuild") { dependsOn(marker) }

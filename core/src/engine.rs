@@ -85,6 +85,8 @@ struct Session {
     ip: u32,
     group: u64,
     queue: Queue,
+    /// Крупные служебные пакеты (куски обновления): идут в общем темпе каналов, вперемешку с данными.
+    bulk: std::collections::VecDeque<Vec<u8>>,
     rx: u64,
     tx: u64,
     seen: Instant,
@@ -107,6 +109,7 @@ pub struct Engine {
     routes: HashMap<u32, u32>,
     groups: HashMap<u64, Group>,
     pool: Vec<Vec<u8>>,
+    rr: usize,
     last_rate: Option<f64>,
 }
 
@@ -120,7 +123,7 @@ pub fn new(server: bool, out: Sender<Event>) -> std::io::Result<(Engine, Handle)
     let waker = Arc::new(Waker::new()?);
     let ep = Epoll::new()?;
     ep.add(waker.fd(), ID_WAKE)?;
-    let e = Engine { server, ep, waker: waker.clone(), cmds, out, tun: None, links: vec![], sessions: HashMap::new(), routes: HashMap::new(), groups: HashMap::new(), pool: vec![], last_rate: None };
+    let e = Engine { server, ep, waker: waker.clone(), cmds, out, tun: None, links: vec![], sessions: HashMap::new(), routes: HashMap::new(), groups: HashMap::new(), pool: vec![], rr: 0, last_rate: None };
     Ok((e, Handle { tx, waker }))
 }
 
@@ -236,7 +239,7 @@ impl Engine {
             }
             Cmd::Session(n) => {
                 let sid = n.keys.sid;
-                let s = Session { keys: (Sealer::new(&n.keys.tx), Opener::new(&n.keys.rx)), device: n.device, ip: n.ip, group: n.group, queue: Queue::default(), rx: 0, tx: 0, seen: now, confirmed: !self.server, fb_at: None, busy_at: now - Duration::from_secs(60), retired: None };
+                let s = Session { keys: (Sealer::new(&n.keys.tx), Opener::new(&n.keys.rx)), device: n.device, ip: n.ip, group: n.group, queue: Queue::default(), bulk: Default::default(), rx: 0, tx: 0, seen: now, confirmed: !self.server, fb_at: None, busy_at: now - Duration::from_secs(60), retired: None };
                 if !self.server {
                     for o in self.sessions.values_mut() { o.retired = Some(now); }
                     for l in self.links.iter_mut().flatten() { l.sid = sid; l.last_ping = now - Duration::from_secs(60); }
@@ -285,6 +288,14 @@ impl Engine {
         self.recycle(b);
     }
     fn control(&mut self, sid: u32, ty: u8, data: &[u8], now: Instant) {
+        // Крупные служебные пакеты (куски обновления) отправляет общий темп каналов:
+        // пачкой разом их срезает ограничение скорости ретранслятора.
+        if data.len() > 600 {
+            if let Some(s) = self.sessions.get_mut(&sid) {
+                if s.bulk.len() < 512 { let mut b = self.pool.pop().unwrap_or_default(); b.clear(); b.resize(BODY, 0); b.extend_from_slice(data); s.bulk.push_back(b); }
+                return;
+            }
+        }
         if let Some(i) = self.best(sid, now, true) { self.frame(i, ty, data, now); }
     }
     /// Канал с наименьшей задержкой; `force` — даже если его окно ещё не подошло.
@@ -302,7 +313,7 @@ impl Engine {
     /// Раздаёт очереди по каналам. Возвращает, через сколько мс проснуться.
     fn pump(&mut self, now: Instant) -> i32 {
         let mut wake = now + Duration::from_millis(50);
-        let sids: Vec<u32> = self.sessions.iter().filter(|(_, s)| !s.queue.is_empty()).map(|(k, _)| *k).collect();
+        let sids: Vec<u32> = self.sessions.iter().filter(|(_, s)| !s.queue.is_empty() || !s.bulk.is_empty()).map(|(k, _)| *k).collect();
         for sid in sids {
             loop {
                 let Some(i) = self.best(sid, now, false) else {
@@ -312,11 +323,14 @@ impl Engine {
                     break;
                 };
                 let s = self.sessions.get_mut(&sid).unwrap();
-                let Some(mut b) = s.queue.pop(now, &mut self.pool) else { break };
+                // Данные и куски обновления по очереди, чтобы скачивание не душило интернет.
+                self.rr = self.rr.wrapping_add(1);
+                let (ty, b) = if !s.bulk.is_empty() && (self.rr % 2 == 0 || s.queue.is_empty()) { (wire::T_CTRL, s.bulk.pop_front()) } else { (wire::T_DATA, s.queue.pop(now, &mut self.pool)) };
+                let Some(mut b) = b else { break };
                 let l = self.links[i].as_mut().unwrap();
                 let seq = l.pace.sent(now, b.len() + 48);
-                s.tx += (b.len() - BODY) as u64;
-                s.keys.0.seal(&mut b, sid, wire::T_DATA, l.slot, seq);
+                if ty == wire::T_DATA { s.tx += (b.len() - BODY) as u64; }
+                s.keys.0.seal(&mut b, sid, ty, l.slot, seq);
                 self.send(i, &mut b, now);
                 self.recycle(b);
             }

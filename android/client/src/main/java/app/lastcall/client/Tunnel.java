@@ -30,7 +30,7 @@ public final class Tunnel extends VpnService {
     static final String STOP = "app.lastcall.STOP";
 
     /** Состояние для экрана; меняется только в главном потоке. */
-    static final class State { int phase = OFF; String text = "", mode = "", code = ""; long rx, tx, since; int links, rtt; }
+    static final class State { int phase = OFF; String text = "", mode = "", code = ""; long rx, tx, since; int links, rtt; long dlDone, dlTotal; String dlError = ""; java.io.File dlReady; boolean downloading; }
     static final State state = new State();
     static Runnable listener;
 
@@ -88,6 +88,9 @@ public final class Tunnel extends VpnService {
             case "update": learn(j); fire(); break;
             case "account": { JSONObject a = j.optJSONObject("vk"); new Prefs(this).vk(a == null ? "" : a.toString()); fire(); break; }
             case "traffic": state.rx = j.optLong("rx"); state.tx = j.optLong("tx"); state.links = j.optInt("links"); state.rtt = j.optInt("rtt"); fire(); break;
+            case "download": state.downloading = true; state.dlDone = j.optLong("done"); state.dlTotal = j.optLong("total"); fire(); break;
+            case "downloaded": state.downloading = false; state.dlReady = new java.io.File(j.optString("path")); fire(); break;
+            case "downloadfailed": state.downloading = false; state.dlError = j.optString("why"); fire(); break;
             case "denied": set(DENIED, reason(j.optString("code")), j.optString("code")); finish(); break;
             default:
         }
@@ -110,6 +113,8 @@ public final class Tunnel extends VpnService {
         p.until(j.optLong("until"));
         JSONArray c = j.optJSONArray("calls");
         if (c != null && c.length() == 2 && !c.optString(0).isEmpty() && !c.optString(1).isEmpty()) p.calls(c.toString());
+        JSONObject a = j.optJSONObject("apps");
+        if (a != null) p.serverApps(a.toString());
     }
 
     private boolean open(JSONObject j) {

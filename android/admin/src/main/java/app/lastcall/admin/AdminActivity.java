@@ -220,16 +220,20 @@ public final class AdminActivity extends Activity {
         LinearLayout c = Ui.card(box);
         c.addView(Ui.head(this, "Телефоны"));
         JSONArray ds = u.optJSONArray("list");
-        for (int i = 0; i < ds.length(); i++) {
+        // Показываем столько мест, сколько оплачено. Лишние места (после уменьшения) сервер хранит,
+        // чтобы при возврате устройства старая ссылка снова заработала, но здесь они не мешают.
+        int paid = (int) Math.min(ds.length(), Math.max(1, u.optLong("devices")));
+        for (int i = 0; i < paid; i++) {
             JSONObject d = ds.optJSONObject(i);
             String name = d.optBoolean("bound") ? (d.optString("name").isEmpty() ? "Телефон" : d.optString("name")) : "Свободное место";
-            String info = i >= u.optLong("devices") ? "Не оплачено" : d.optBoolean("online") ? "В сети, каналов: " + d.optLong("links") : d.optLong("seen") > 0 ? "Был в сети " + Ui.date(d.optLong("seen")) : u.optBoolean("active") ? "Ещё не подключался" : "Нет доступа";
+            String info = d.optBoolean("online") ? "В сети, каналов: " + d.optLong("links") : d.optLong("seen") > 0 ? "Был в сети " + Ui.date(d.optLong("seen")) : u.optBoolean("active") ? "Ещё не подключался" : "Нет доступа";
             Ui.row(c, name, info + (d.optLong("rx") + d.optLong("tx") > 0 ? "\nТрафик: " + Ui.size(d.optLong("rx") + d.optLong("tx")) : ""), Ui.TEXT, () -> device(d));
         }
+        if (ds.length() > paid) Ui.add(c, Ui.text(this, "Ещё мест сохранено про запас: " + (ds.length() - paid) + ". Вернутся, если добавить устройства.", 13, Ui.SOFT), 8);
 
         c = Ui.card(box);
         c.addView(Ui.head(this, "Управление"));
-        Ui.row(c, "Сдвинуть срок", "Добавить или убавить дни", Ui.TEXT, () -> number("Сколько дней добавить?", "Дней (можно с минусом)", "7", n -> act("Срок изменён", op("user_shift", "id", id, "days", n))));
+        Ui.row(c, "Изменить срок", u.optBoolean("free") ? "Бессрочно" : "Сейчас: " + access(u), Ui.TEXT, () -> shift(u));
         Ui.row(c, "Число устройств", "Без изменения срока", Ui.TEXT, () -> number("Число устройств", "От 1 до 20", String.valueOf(u.optLong("devices")), n -> act("Сохранено", op("user_devices", "id", id, "devices", n))));
         Ui.row(c, "Изменить баланс", "В рублях", Ui.TEXT, () -> number("Изменить баланс", "Рублей (можно с минусом)", "50", n -> act("Баланс изменён", op("user_balance", "id", id, "rubles", n))));
         if (u.optLong("tg") == 0) Ui.row(c, "Привязать Telegram", "Ссылка, которую нужно открыть клиенту", Ui.TEXT, () -> ask(op("user_tg", "id", id), r -> share((String) r)));
@@ -239,6 +243,27 @@ public final class AdminActivity extends Activity {
         Ui.toggle(c, "Бесплатно и бессрочно", u.optBoolean("free"), v -> act("Сохранено", op("user_edit", "id", id, "free", v)));
         Ui.toggle(c, "Заблокировать", u.optBoolean("blocked"), v -> act("Сохранено", op("user_edit", "id", id, "blocked", v)));
         Ui.row(c, "Удалить клиента", null, Ui.BAD, () -> Ui.confirm(this, "Удалить клиента?", u.optString("name") + " потеряет доступ, баланс и историю. Отменить это нельзя.", "Удалить", () -> { user = 0; act("Удалён", op("user_delete", "id", id)); }));
+    }
+    /** Срок: быстрые кнопки, выбор даты в календаре или своё число дней. */
+    private void shift(JSONObject u) {
+        long id = u.optLong("id");
+        String[] t = {"+1 день", "+3 дня", "+7 дней", "+1 месяц (30 дней)", "−1 день", "−7 дней", "До даты…", "Своё число дней…"};
+        long[] days = {1, 3, 7, 30, -1, -7};
+        Ui.dialog(this, "Изменить срок").setItems(t, (x, w) -> {
+            if (w < days.length) act("Срок изменён", op("user_shift", "id", id, "days", days[w]));
+            else if (w == 6) {
+                long now = System.currentTimeMillis() / 1000, until = Math.max(u.optLong("until"), now);
+                java.util.Calendar cal = java.util.Calendar.getInstance();
+                cal.setTimeInMillis(until * 1000);
+                new android.app.DatePickerDialog(this, (v, y, m, dd) -> {
+                    java.util.Calendar to = java.util.Calendar.getInstance();
+                    to.setTimeInMillis(until * 1000);
+                    to.set(y, m, dd);
+                    long diff = Math.round((to.getTimeInMillis() / 1000.0 - until) / 86400.0);
+                    if (diff != 0) act("Срок изменён", op("user_shift", "id", id, "days", diff));
+                }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show();
+            } else number("Сколько дней добавить?", "Дней (можно с минусом)", "7", n -> act("Срок изменён", op("user_shift", "id", id, "days", n)));
+        }).show();
     }
     private void device(JSONObject d) {
         long id = d.optLong("id");
@@ -303,6 +328,18 @@ public final class AdminActivity extends Activity {
     }
 
     // ── Сервер ──
+    /** Скачивает APK админки с сервера и открывает установщик. */
+    private void updateSelf(String v) {
+        Ui.toast(this, "Скачиваю админку " + v);
+        ask(op("app_get", "kind", "admin"), r -> {
+            try {
+                byte[] b = android.util.Base64.decode(((JSONObject) r).optString("data"), android.util.Base64.DEFAULT);
+                java.io.File f = new java.io.File(app.lastcall.ui.Update.dir(this), "LastCall-Admin-" + v + ".apk");
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { o.write(b); }
+                app.lastcall.ui.Update.install(this, f);
+            } catch (Exception e) { Ui.toast(this, "Не удалось сохранить файл"); }
+        });
+    }
     private void server() {
         JSONObject s = state.optJSONObject("server"), set = state.optJSONObject("settings");
         int on = 0; JSONArray us = arr("users");
@@ -331,7 +368,7 @@ public final class AdminActivity extends Activity {
 
         c = Ui.card(box);
         c.addView(Ui.head(this, "Настройки"));
-        String[][] f = {{"bot_token", "Токен бота"}, {"support", "Поддержка: @имя в Telegram"}, {"sbp_bank", "Банк для перевода по СБП"}, {"sbp_name", "Получатель, как в банке (необязательно)"}, {"price_first", "Первое устройство, ₽ в месяц"}, {"price_more", "Каждое следующее, ₽ в месяц"}, {"max_devices", "Устройств в боте, не больше"}, {"trial_days", "Пробный период, дней (0 — выключен)"}, {"credit_hours", "Доступ после «Я оплатил», часов (0 — выключен)"}, {"ref_bonus", "За друга пригласившему, ₽"}, {"ref_days", "Другу по приглашению, дней"}};
+        String[][] f = {{"bot_token", "Токен бота"}, {"support", "Поддержка: @имя в Telegram"}, {"sbp_bank", "Банк для перевода по СБП"}, {"sbp_name", "Получатель, как в банке (необязательно)"}, {"price_first", "Первое устройство, ₽ в месяц"}, {"price_more", "Каждое следующее, ₽ в месяц"}, {"max_devices", "Устройств в боте, не больше"}, {"trial_days", "Пробный период, дней (0 — выключен)"}, {"credit_hours", "Доступ после «Я оплатил», часов (0 — выключен)"}, {"ref_inviter_days", "Пригласившему за друга, дней"}, {"ref_days", "Другу по приглашению, дней"}};
         EditText[] e = new EditText[f.length];
         for (int i = 0; i < f.length; i++) { e[i] = Ui.field(c, f[i][1], set.optString(f[i][0]), i >= 4); if (i == 0) e[i].setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD); }
         boolean[] ref = {set.optString("ref_on").equals("1")};
@@ -339,6 +376,21 @@ public final class AdminActivity extends Activity {
         Ui.add(c, Ui.button(this, "Сохранить настройки", true, () -> {
             try { JSONObject j = new JSONObject().put("ref_on", ref[0] ? "1" : "0"); for (int i = 0; i < f.length; i++) j.put(f[i][0], e[i].getText().toString()); act("Сохранено", op("settings", "set", j)); } catch (org.json.JSONException x) { Ui.toast(this, "Не удалось сохранить"); }
         }), 16);
+
+        c = Ui.card(box);
+        c.addView(Ui.head(this, "Приложения для клиентов"));
+        JSONArray apps = s.optJSONArray("apps");
+        StringBuilder list = new StringBuilder();
+        String adminNew = "";
+        for (int i = 0; apps != null && i < apps.length(); i++) {
+            JSONObject a = apps.optJSONObject(i);
+            String k = a.optString("kind"), t = k.equals("android-arm64") ? "Android" : k.equals("android-armv7") ? "Android, старые" : k.equals("android-x86_64") ? "Android x86" : k.equals("windows") ? "Windows" : "Админка";
+            list.append(list.length() > 0 ? "\n" : "").append(t).append(": ").append(a.optString("version")).append(", ").append(Ui.size(a.optLong("size")));
+            if (k.equals("admin") && app.lastcall.ui.Update.newer(a.optString("version"), app.lastcall.ui.Update.version(this))) adminNew = a.optString("version");
+        }
+        Ui.add(c, Ui.text(this, (list.length() == 0 ? "Пока ничего нет." : list) + "\n\nЧтобы выпустить обновление, перешлите боту файлы со страницы выпуска (APK и EXE). Приложения клиентов сами предложат обновиться, а бот будет раздавать новые файлы.", 16, Ui.SOFT), 6);
+        String an = adminNew;
+        if (!an.isEmpty()) Ui.add(c, Ui.button(this, "Обновить админку до " + an, true, () -> updateSelf(an)), 12);
 
         c = Ui.card(box);
         c.addView(Ui.head(this, "Обслуживание"));

@@ -1,5 +1,6 @@
 //! Сервер LastCall: звонки, обмен, база, бот и API админки в одной программе.
 mod api;
+mod apps;
 mod db;
 mod rooms;
 mod tg;
@@ -31,6 +32,7 @@ pub struct App {
     pub rooms_changed: Bell,
     pub tg: tg::Tg,
     pub online: Mutex<Vec<engine::Stat>>,
+    pub apps: apps::Apps,
     rooms: Mutex<HashMap<(i64, bool), bool>>,
     waits: Mutex<HashMap<u64, Sender<Event>>>,
     groups: AtomicU64,
@@ -57,7 +59,7 @@ impl App {
     fn sid_of(&self, device: i64) -> Vec<u32> { self.online.lock().unwrap().iter().filter(|s| s.device == device).map(|s| s.sid).collect() }
     /// Сообщает приложению новые приглашения в звонки и срок.
     pub fn push_calls(&self, device: i64) {
-        let w = { let d = self.db.lock().unwrap(); let Ok(x) = d.device(device) else { return }; let Ok(u) = d.user(x.user) else { return }; welcome(&u, &x) };
+        let w = { let d = self.db.lock().unwrap(); let Ok(x) = d.device(device) else { return }; let Ok(u) = d.user(x.user) else { return }; welcome(self, &u, &x) };
         for sid in self.sid_of(device) { self.engine.send(Cmd::Ctrl { sid, data: serde_json::json!({"welcome": w}).to_string().into_bytes() }); }
     }
     /// После любой правки клиента: обновить звонки, закрыть лишние подключения, сообщить срок.
@@ -72,8 +74,8 @@ impl App {
     }
     fn kick(&self, sid: u32) { for _ in 0..3 { self.engine.send(Cmd::Ctrl { sid, data: br#"{"bye":true}"#.to_vec() }); } self.engine.send(Cmd::Close { sid }); }
 }
-fn welcome(u: &db::User, d: &db::Device) -> Welcome {
-    Welcome { err: String::new(), ip: std::net::Ipv4Addr::from(ip_of(d.id)).to_string(), dns: vec!["1.1.1.1".into(), "8.8.8.8".into()], until: u.access_until(), calls: vec![d.room_v.clone(), d.room_b.clone()] }
+fn welcome(app: &App, u: &db::User, d: &db::Device) -> Welcome {
+    Welcome { err: String::new(), ip: std::net::Ipv4Addr::from(ip_of(d.id)).to_string(), dns: vec!["1.1.1.1".into(), "8.8.8.8".into()], until: u.access_until(), calls: vec![d.room_v.clone(), d.room_b.clone()], apps: app.apps.versions() }
 }
 fn ip_of(device: i64) -> u32 { NET + 1 + (device as u32 % 65_000) + 1 }
 
@@ -98,7 +100,7 @@ fn events(app: Arc<App>, rx: Receiver<Event>) {
                 lastcall_core::trace!("рукопожатие от устройства, канал {group}");
                 times.insert(r.device, r.hello.ts);
                 let res = app.db.lock().unwrap().hello(&r.device, &r.hello);
-                let (w, who) = match res { Ok((u, d)) => (welcome(&u, &d), Some(d)), Err(c) => (Welcome { err: c.into(), ..Default::default() }, None) };
+                let (w, who) = match res { Ok((u, d)) => (welcome(&app, &u, &d), Some(d)), Err(c) => (Welcome { err: c.into(), ..Default::default() }, None) };
                 let mut sid = u32::from_be_bytes(lastcall_core::random());
                 if sid == 0 { sid = 1; }
                 let Ok((msg, keys)) = r.reply(sid, &w) else { continue };
@@ -109,6 +111,16 @@ fn events(app: Arc<App>, rx: Receiver<Event>) {
                 while recent.len() > 64 { recent.pop_front(); }
             }
             Event::Ctrl { sid, device, data } => {
+                // Приложение скачивает обновление внутри туннеля: просит пачку кусков начиная со смещения.
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&data) {
+                    if let Some(kind) = v["get"].as_str() {
+                        if let Some(f) = app.apps.get(kind) {
+                            let (off, n) = (v["off"].as_u64().unwrap_or(0) as usize, v["n"].as_u64().unwrap_or(16).min(64) as usize);
+                            for i in 0..n { let o = off + i * apps::CHUNK; if o >= f.data.len() { break; } app.engine.send(Cmd::Ctrl { sid, data: apps::chunk(kind, o, &f.data) }); }
+                        }
+                        continue;
+                    }
+                }
                 // Телефону мало каналов: открываем ещё, ответ идёт внутри туннеля.
                 // Под нагрузкой пакеты теряются, поэтому телефон повторяет просьбу: на повтор отвечаем тем же, каналы второй раз не открываем.
                 let peers = rooms::peers(&data);
@@ -254,7 +266,7 @@ fn run(path: &str) -> Result<(), String> {
     let tun = lastcall_core::sys::open_tun(TUN).map_err(|e| format!("TUN: {e}"))?;
     if std::env::var_os("LASTCALL_NO_NAT").is_none() { network()?; }
     handle.send(Cmd::Tun(tun));
-    let app = Arc::new(App { db: Mutex::new(d), engine: handle, private, gate: Default::default(), rooms_changed: Default::default(), tg: tg::Tg::default(), online: Mutex::new(vec![]), rooms: Mutex::new(HashMap::new()), waits: Mutex::new(HashMap::new()), groups: AtomicU64::new(0), log: Mutex::new(VecDeque::new()), vk_seen: Mutex::new(0) });
+    let app = Arc::new(App { db: Mutex::new(d), engine: handle, private, gate: Default::default(), rooms_changed: Default::default(), tg: tg::Tg::default(), online: Mutex::new(vec![]), apps: apps::Apps::open(path), rooms: Mutex::new(HashMap::new()), waits: Mutex::new(HashMap::new()), groups: AtomicU64::new(0), log: Mutex::new(VecDeque::new()), vk_seen: Mutex::new(0) });
     let go = |name: &str, f: Box<dyn FnOnce() + Send>| { std::thread::Builder::new().name(name.into()).spawn(f).expect("thread"); };
     let a = app.clone();
     go("events", Box::new(move || events(a, erx)));

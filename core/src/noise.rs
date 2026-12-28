@@ -20,7 +20,12 @@ pub struct Welcome {
     /// Unix-время окончания; 0 — бессрочно.
     #[serde(default)] pub until: i64,
     #[serde(default)] pub calls: Vec<String>,
+    /// Версии приложений, которые есть на сервере: вид → версия. Приложение сравнивает со своей.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")] pub apps: std::collections::BTreeMap<String, AppInfo>,
 }
+/// Файл приложения на сервере.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct AppInfo { pub version: String, pub size: u64, pub sha256: String }
 #[derive(Clone)]
 pub struct Keys { pub sid: u32, pub tx: [u8; 32], pub rx: [u8; 32] }
 

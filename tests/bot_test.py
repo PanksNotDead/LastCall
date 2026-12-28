@@ -72,7 +72,7 @@ try:
     ok("после подтверждения" in tap(20, pid) and not user(20)["active"], "второй раз подряд доступ в кредит не открывается")
     ok("Раньше не приходило: 1" in last(1), "владелец видит прошлый отказ")
     t = tap(1, f"ok:{n}"); ok("Подтверждено" in t and user(20)["active"], "подтверждение продлило подписку")
-    ok(any("Вам начислено 50 ₽" in b.get("text", "") for m, b in sent if b.get("chat_id") == 10) and user(10)["balance"] == 5000, "пригласивший получил 50 ₽")
+    ok(any("Вам добавили 7 дней" in b.get("text", "") for m, b in sent if b.get("chat_id") == 10) and user(10)["balance"] == 0, "пригласившему добавили 7 дней")
     a = user(20)["until"]; ok("уже была" in tap(1, f"ok:{n}") and user(20)["until"] == a, "двойное подтверждение не продлевает дважды")
     ok(30 <= (a - time.time()) / 86400 <= 34.1, f"срок: месяц и 3 дня за приглашение ({(a - time.time()) / 86400:.1f} дн.)")
     m = call({"op": "user_add", "name": "Бабушка", "free": True}); l = call({"op": "user_tg", "id": m["id"]}); c = l.split("start=")[1]

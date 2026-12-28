@@ -63,6 +63,8 @@ fn op(app: &Arc<App>, v: &Value) -> Result<Value, String> {
     let lock = || app.db.lock().unwrap();
     match s("op").unwrap_or("") {
         "state" => Ok(state(app)?),
+        // Файл приложения целиком (для обновления админки): base64.
+        "app_get" => { let f = app.apps.get(s("kind").unwrap_or("")).ok_or("Такого файла нет: пришлите его боту")?; Ok(json!({"version": f.version, "data": base64(&f.data)})) }
         "user_add" => { let u = lock().add_user(s("name").unwrap_or(""), 0, v["free"].as_bool().unwrap_or(false), 0)?; app.rooms_changed.ring(); Ok(json!(u)) }
         "user_edit" => { let u = lock().edit_user(id, s("name"), s("note"), v["free"].as_bool(), v["blocked"].as_bool())?; touch(json!(u)) }
         "user_devices" => { let u = lock().set_devices(id, n("devices"))?; touch(json!(u)) }
@@ -126,9 +128,22 @@ fn state(app: &Arc<App>) -> Result<Value, String> {
     let mem = |k: &str, t: &str| t.lines().find(|l| l.starts_with(k)).and_then(|l| l.split_whitespace().nth(1)?.parse::<i64>().ok()).unwrap_or(0) / 1024;
     let (mi, st) = (read("/proc/meminfo"), read("/proc/self/status"));
     Ok(json!({"now": time::now(), "users": users, "pending": d.payments(Some("claimed"), 100)?, "payments": d.payments(None, 100)?, "settings": set,
-        "server": {"version": env!("CARGO_PKG_VERSION"), "rooms": up, "rooms_all": all, "vk_seen": app.vk_seen(), "load": read("/proc/loadavg").split(' ').next().unwrap_or(""), "mem_total": mem("MemTotal", &mi), "mem_free": mem("MemAvailable", &mi), "mem_self": mem("VmRSS", &st), "vk": acct.map(|a| json!({"name": a.name, "uid": a.uid, "expires": a.expires})), "rooms_mode": d.get("rooms"), "bot": app.tg.name(), "bot_admin": !d.admins().is_empty(), "admin_code": d.get("admin_code"), "log": app.log()}}))
+        "server": {"version": env!("CARGO_PKG_VERSION"), "rooms": up, "rooms_all": all, "vk_seen": app.vk_seen(), "load": read("/proc/loadavg").split(' ').next().unwrap_or(""), "mem_total": mem("MemTotal", &mi), "mem_free": mem("MemAvailable", &mi), "mem_self": mem("VmRSS", &st), "vk": acct.map(|a| json!({"name": a.name, "uid": a.uid, "expires": a.expires})), "rooms_mode": d.get("rooms"), "bot": app.tg.name(), "bot_admin": !d.admins().is_empty(), "admin_code": d.get("admin_code"), "log": app.log(), "apps": app.apps.list().iter().map(|f| json!({"kind": f.kind, "version": f.version, "size": f.data.len()})).collect::<Vec<_>>()}}))
 }
 fn qr(s: &str) -> Result<Vec<String>, String> {
     let q = qrcodegen::QrCode::encode_text(s, qrcodegen::QrCodeEcc::Low).map_err(|e| e.to_string())?;
     Ok((0..q.size()).map(|y| (0..q.size()).map(|x| if q.get_module(x, y) { '1' } else { '0' }).collect()).collect())
 }
+
+fn base64(b: &[u8]) -> String {
+    const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut o = String::with_capacity(b.len().div_ceil(3) * 4);
+    for c in b.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 { o.push(if i <= c.len() { A[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' }); }
+    }
+    o
+}
+#[cfg(test)]
+#[test]
+fn encodes_base64() { assert_eq!((base64(b"Man"), base64(b"Ma"), base64(b"M")), ("TWFu".into(), "TWE=".into(), "TQ==".into())); }

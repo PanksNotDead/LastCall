@@ -43,9 +43,21 @@ pub enum Status {
     Denied { code: String },
     /// Обновился сеанс аккаунта VK: сохранить. Пустой — вход устарел.
     Account { vk: Option<vk::Account> },
+    /// Скачивание обновления через туннель.
+    Download { kind: String, done: u64, total: u64 },
+    Downloaded { kind: String, path: String },
+    DownloadFailed { kind: String, why: String },
     Stopped,
 }
-enum In { Engine(Event), Tun(OwnedFd), Network, Stop, VideoUp, VideoDown(String), Joined((Result<vk::Join, vk::Error>, Option<vk::Account>)) }
+enum In { Engine(Event), Tun(OwnedFd), Network, Stop, VideoUp, VideoDown(String), Joined((Result<vk::Join, vk::Error>, Option<vk::Account>)), Download(String, String) }
+
+/// Кусок файла приходит внутри туннеля. Просим пачками, недостающее просим ещё раз.
+const PIECE: usize = 1000;
+struct Dl { kind: String, path: String, info: Option<lastcall_core::noise::AppInfo>, buf: Vec<u8>, have: Vec<bool>, got: usize, asked: usize, at: Instant, shown: Instant }
+impl Dl {
+    fn new(kind: String, path: String) -> Dl { Dl { kind, path, info: None, buf: vec![], have: vec![], got: 0, asked: 0, at: Instant::now() - Duration::from_secs(10), shown: Instant::now() } }
+    fn first_missing(&self) -> usize { self.have.iter().position(|h| !h).unwrap_or(self.have.len()) }
+}
 
 pub struct Client { tx: Sender<In>, status: std::sync::Mutex<Receiver<Status>> }
 impl Client {
@@ -60,7 +72,7 @@ impl Client {
         let t = tx.clone();
         std::thread::spawn(move || while let Ok(e) = erx.recv() { if t.send(In::Engine(e)).is_err() { break; } });
         let calls = if cfg.calls.len() == 2 { cfg.calls.clone() } else { access.c.clone() };
-        let mut c = Control { cfg, access, key, calls, tx: tx.clone(), rx, out: stx, h, group: 0, sid: 0, groups: vec![], creds: None, sig: None, tun_ip: String::new(), stop: false, changed: false, last: Stat::default(), base: (0, 0) };
+        let mut c = Control { cfg, access, key, calls, tx: tx.clone(), rx, out: stx, h, group: 0, sid: 0, groups: vec![], creds: None, sig: None, tun_ip: String::new(), stop: false, changed: false, last: Stat::default(), base: (0, 0), apps: Default::default(), dl: None };
         std::thread::Builder::new().name("control".into()).spawn(move || { c.run(); c.h.send(Cmd::Stop); c.say(Status::Stopped); }).map_err(|e| e.to_string())?;
         Ok(Client { tx, status: std::sync::Mutex::new(srx) })
     }
@@ -68,6 +80,8 @@ impl Client {
     pub fn set_tun(&self, fd: OwnedFd) { self.tx.send(In::Tun(fd)).ok(); }
     pub fn network_changed(&self) { self.tx.send(In::Network).ok(); }
     pub fn stop(&self) { self.tx.send(In::Stop).ok(); }
+    /// Скачать файл приложения с сервера через туннель (вид из `apps` в приветствии) и сохранить в `path`.
+    pub fn download(&self, kind: &str, path: &str) { self.tx.send(In::Download(kind.into(), path.into())).ok(); }
 }
 
 /// Сколько каналов открываем сразу и сколько самое большее. Один гостевой доступ VK — до десяти каналов.
@@ -81,6 +95,8 @@ struct Control {
     /// Пока идёт связь, телефон остаётся участником звонка.
     sig: Option<Signal>,
     tun_ip: String, stop: bool, changed: bool, last: Stat, base: (u64, u64),
+    /// Что можно скачать с сервера, и идущее скачивание.
+    apps: std::collections::BTreeMap<String, lastcall_core::noise::AppInfo>, dl: Option<Dl>,
 }
 enum Fail { Retry(String), Denied(String) }
 impl From<String> for Fail { fn from(s: String) -> Self { Fail::Retry(s) } }
@@ -133,7 +149,58 @@ impl Control {
     fn account(&mut self, a: Option<vk::Account>) {
         if a != self.cfg.vk { self.cfg.vk = a.clone(); self.say(Status::Account { vk: a }); }
     }
-    fn learn(&mut self, w: &Welcome) { if w.calls.len() == 2 && w.calls.iter().all(|c| !c.is_empty()) { self.calls = w.calls.clone(); } }
+    fn learn(&mut self, w: &Welcome) {
+        if w.calls.len() == 2 && w.calls.iter().all(|c| !c.is_empty()) { self.calls = w.calls.clone(); }
+        if !w.apps.is_empty() { self.apps = w.apps.clone(); self.apps_changed(); }
+    }
+    /// Скачивание узнало размер файла (или файла на сервере нет).
+    fn apps_changed(&mut self) {
+        let Some(d) = self.dl.as_mut() else { return };
+        if d.info.is_some() || self.apps.is_empty() { return; }
+        match self.apps.get(&d.kind) {
+            Some(i) => { let n = (i.size as usize).div_ceil(PIECE); d.info = Some(i.clone()); d.buf = vec![0; i.size as usize]; d.have = vec![false; n]; }
+            None => { let k = d.kind.clone(); self.dl = None; self.say(Status::DownloadFailed { kind: k, why: "на сервере нет этого файла".into() }); }
+        }
+    }
+    /// Просит у сервера следующие куски; повторяет, если ответ потерялся.
+    fn fetch(&mut self) {
+        let Some(d) = self.dl.as_mut() else { return };
+        if d.info.is_none() || self.sid == 0 { return; }
+        let n = d.have.len();
+        let first = d.first_missing();
+        // Полторы секунды ничего не приходит — просим заново с первого недостающего.
+        if d.at.elapsed() > Duration::from_millis(1500) { lastcall_core::trace!("скачивание: застряло на {first}, получено {}, запрошено до {}", d.got, d.asked); d.asked = first; d.at = Instant::now(); }
+        // Впереди не больше 96 кусков без ответа, чтобы не захлестнуть каналы.
+        while d.asked < n && d.asked < first + 96 {
+            let want = 32.min(n - d.asked);
+            self.h.send(Cmd::Ctrl { sid: self.sid, data: json!({"get": d.kind, "off": d.asked * PIECE, "n": want}).to_string().into_bytes() });
+            d.asked += want;
+        }
+    }
+    /// Пришёл кусок файла.
+    fn piece(&mut self, data: &[u8]) {
+        let Some(d) = self.dl.as_mut() else { return };
+        let Some(&kl) = data.get(1) else { return };
+        let (kind, rest) = (&data[2..(2 + kl as usize).min(data.len())], data.get(2 + kl as usize..).unwrap_or(&[]));
+        if kind != d.kind.as_bytes() || rest.len() < 4 || d.info.is_none() { return; }
+        let off = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+        let body = &rest[4..];
+        let i = off / PIECE;
+        if off % PIECE != 0 || i >= d.have.len() || d.have[i] || off + body.len() > d.buf.len() { return; }
+        d.buf[off..off + body.len()].copy_from_slice(body);
+        d.have[i] = true;
+        d.got += 1;
+        d.at = Instant::now();
+        let (total, done) = (d.buf.len() as u64, (d.got * PIECE).min(d.buf.len()) as u64);
+        if d.got < d.have.len() {
+            if d.shown.elapsed() > Duration::from_millis(300) { d.shown = Instant::now(); let k = d.kind.clone(); self.say(Status::Download { kind: k, done, total }); }
+            return self.fetch();
+        }
+        let d = self.dl.take().unwrap();
+        let ok = d.info.as_ref().is_some_and(|i| lastcall_core::sha256(&d.buf) == i.sha256);
+        let r = if !ok { Err("файл пришёл с ошибкой, попробуйте ещё раз".to_string()) } else { std::fs::write(&d.path, &d.buf).map_err(|e| format!("не удалось сохранить: {e}")) };
+        self.say(match r { Ok(()) => Status::Downloaded { kind: d.kind, path: d.path }, Err(why) => Status::DownloadFailed { kind: d.kind, why } });
+    }
 
     /// Одно событие до срока. Err(true) — срок вышел.
     fn turn(&mut self, end: Instant) -> Result<Option<In>, bool> {
@@ -141,6 +208,8 @@ impl Control {
             Ok(In::Stop) => { self.stop = true; Err(false) }
             Ok(In::Network) => { self.changed = true; Err(false) }
             Ok(In::Tun(fd)) => { self.h.send(Cmd::Tun(fd)); Ok(None) }
+            // Скачается, как только будет связь с сервером.
+            Ok(In::Download(kind, path)) => { self.dl = Some(Dl::new(kind, path)); self.apps_changed(); Ok(None) }
             Ok(x) => Ok(Some(x)),
             Err(RecvTimeoutError::Timeout) => Err(true),
             Err(RecvTimeoutError::Disconnected) => { self.stop = true; Err(false) }
@@ -296,7 +365,8 @@ impl Control {
         let mut grow_after = Instant::now();
         let mut silent = 0;
         loop {
-            let x = match self.turn(Instant::now() + Duration::from_secs(5)) {
+            self.fetch();
+            let x = match self.turn(Instant::now() + if self.dl.is_some() { Duration::from_millis(300) } else { Duration::from_secs(5) }) {
                 Ok(Some(x)) => x,
                 Ok(None) | Err(true) => continue,
                 Err(false) => return Ok(()),
@@ -309,6 +379,7 @@ impl Control {
                     if self.groups.is_empty() { return Err(Fail::Retry(if why.is_empty() { "связь прервалась".into() } else { why })); }
                 }
                 In::Engine(Event::Tun(e)) => { if !self.stop { return Err(Fail::Retry(format!("VPN закрыт системой: {e}"))); } }
+                In::Engine(Event::Ctrl { data, .. }) if data.first() == Some(&1) => self.piece(&data),
                 In::Engine(Event::Ctrl { data, .. }) => {
                     let v: Value = serde_json::from_slice(&data).unwrap_or(Value::Null);
                     if v["bye"] == true { return Err(Fail::Denied("expired".into())); }

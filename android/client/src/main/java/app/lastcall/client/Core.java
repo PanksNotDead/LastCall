@@ -11,5 +11,7 @@ final class Core {
     static native void setTun(int fd);
     static native void networkChanged();
     static native void stop();
+    /** false — ядро не запущено. */
+    static native boolean download(String kind, String path);
     static native String vkLogin(String token, long uid, long expires);
 }

@@ -26,6 +26,8 @@ fn main() {
                 c.set_tun(lastcall_core::sys::open_tun(&tun).expect("нужны права root"));
                 let run = |s: String| std::process::Command::new("sh").args(["-c", &s]).status().is_ok_and(|s| s.success());
                 assert!(run(format!("ip addr add {}/16 dev {tun} && ip link set {tun} mtu {} up", w.ip, lastcall_core::wire::MTU)));
+                // Для проверки обновлений: LASTCALL_DOWNLOAD=вид:путь
+                if let Some((k, p)) = std::env::var("LASTCALL_DOWNLOAD").ok().and_then(|x| x.split_once(':').map(|(a, b)| (a.to_string(), b.to_string()))) { c.download(&k, &p); }
             }
             Status::Stopped if leaving.is_some() => { std::thread::sleep(Duration::from_millis(500)); std::process::exit(0) }
             Status::Denied { .. } | Status::Stopped => std::process::exit(3),

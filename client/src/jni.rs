@@ -1,5 +1,6 @@
 //! Мост к Android: класс `app.lastcall.client.Core`.
 use crate::{Client, Config};
+use jni::sys::jboolean;
 use jni::objects::{JClass, JString};
 use jni::sys::{jint, jstring};
 use jni::JNIEnv;
@@ -36,6 +37,12 @@ pub extern "system" fn Java_app_lastcall_client_Core_next(mut e: JNIEnv, _: JCla
 pub extern "system" fn Java_app_lastcall_client_Core_setTun(_: JNIEnv, _: JClass, fd: jint) { let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) }; if let Some(c) = current() { c.set_tun(fd); } }
 #[no_mangle]
 pub extern "system" fn Java_app_lastcall_client_Core_networkChanged(_: JNIEnv, _: JClass) { if let Some(c) = current() { c.network_changed(); } }
+/// Скачать обновление через туннель; ход виден в состояниях download/downloaded/downloadfailed.
+#[no_mangle]
+pub extern "system" fn Java_app_lastcall_client_Core_download(mut e: JNIEnv, _: JClass, kind: JString, path: JString) -> jboolean {
+    let (k, p) = (text(&mut e, &kind), text(&mut e, &path));
+    match current() { Some(c) => { c.download(&k, &p); 1 } None => 0 }
+}
 #[no_mangle]
 pub extern "system" fn Java_app_lastcall_client_Core_stop(_: JNIEnv, _: JClass) { if let Some(c) = CLIENT.lock().unwrap().take() { c.stop(); } }
 /// Проверяет вход в VK и открывает сеанс звонков. Ответ: {"ok": аккаунт} или {"error": текст}. Долгий: вызывать не из главного потока.
