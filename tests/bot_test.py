@@ -26,7 +26,7 @@ class H(http.server.BaseHTTPRequestHandler):
         o = b""
         while (n := int(self.rfile.readline(), 16)): o += self.rfile.read(n); self.rfile.readline()
         self.rfile.readline(); return o
-FILES = {"F1": b"PK..lib/arm64-v8a/liblastcall.so..assets/lastcall-client-0.3.0_x..PK", "W1": b"MZ..LASTCALL-APP:windows:0.3.0;..", "A1": b"PK..assets/lastcall-admin-0.3.0_..PK", "BAD": b"just bytes"}
+FILES = {"F1": b"PK..lib/arm64-v8a/liblastcall.so..assets/lastcall-client-0.3.0_x..PK", "W1": b"MZ..LASTCALL-APP:windows:0.3.0;..", "A1": b"PK..assets/lastcall-admin-0.3.0_..PK", "BAD": b"just bytes", "F2": b"PK..lib/arm64-v8a/liblastcall.so..assets/lastcall-client-0.3.1_x..PK"}
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
 d = tempfile.mkdtemp(); B = os.environ.get("BIN", "target/release")
 os.environ.update(LASTCALL_DB=d + "/t.db", LASTCALL_TG=f"http://127.0.0.1:{srv.server_port}", LASTCALL_NO_NAT="1", LASTCALL_RAPI="http://127.0.0.1:9", LASTCALL_FB="http://127.0.0.1:9")
@@ -44,7 +44,7 @@ def msg(tg, text, name="Клиент", **k): push({"message": {"chat": {"id": tg
 def tap(tg, data): push({"callback_query": {"id": "1", "from": {"id": tg}, "message": {"message_id": 5}, "data": data}}); return last(tg)
 def last(tg):
     t = [b.get("text", "") for m, b in sent if m == "answerCallbackQuery" and b.get("text")] + [b["text"] for m, b in sent if b.get("chat_id") == tg and "text" in b]
-    return "\n".join(t)
+    return re.sub(r"</?b>", "", "\n".join(t))
 def buttons(tg): return [x.get("callback_data") for m, b in sent if b.get("chat_id") == tg for r in (b.get("reply_markup") or {}).get("inline_keyboard", []) for x in r]
 def ok(c, what): print(("  + " if c else "  ОШИБКА ") + what); ok.bad += not c
 ok.bad = 0
@@ -111,6 +111,21 @@ try:
     ok("m:1" not in buttons(20) and "m:2" in buttons(20), "пока подписка действует, устройств меньше не выбрать")
     ok("Пока подписка действует" in tap(20, "o:1:1"), "поддельная кнопка на меньше устройств отклоняется")
     t = tap(20, "m:2"); ok(", до " in json.dumps(sent, ensure_ascii=False), "у каждого срока видна дата окончания")
+    # Меню владельца.
+    ok("только владелец" in tap(20, "adm") and "только владелец" in tap(20, "cm:1"), "клиенту меню владельца недоступно")
+    msg(1, "/start"); ok("adm" in buttons(1), "у владельца в меню есть «Управление»")
+    t = tap(1, "adm"); ok("Клиентов:" in t and "pend" in buttons(1) and "up" in buttons(1) and "cl:0" in buttons(1), "панель владельца: сводка и кнопки")
+    t = tap(1, "cl:0"); cid = user(20)["id"]; ok(f"cu:{cid}" in buttons(1), "список клиентов")
+    before = user(20)["until"]; t = tap(1, f"cm:{cid}"); ok(user(20)["until"] > before + 27 * 86400, "владелец продлил клиенту месяц из бота")
+    ok("Загрузка обновления" in tap(1, "up"), "кнопка «Загрузить обновление» объясняет, что прислать")
+    t = msg(1, "", document={"file_id": "F2", "file_name": "LastCall-Android.apk"}); ok("Android 0.3.1" in t and "Было 0.3.0" in t and "nt:android-arm64" in buttons(1), "после загрузки бот предлагает разослать")
+    tap(1, "nt:android-arm64"); time.sleep(1); wait()
+    ok(any(b.get("chat_id") == 20 and "Вышла новая версия" in b.get("text", "") for m, b in sent), "клиент получил сообщение о новой версии")
+    ok("уже сообщали" in tap(1, "nt:android-arm64"), "второй раз о той же версии не рассылается")
+    call({"op": "settings", "set": {"admin_names": "@Boss"}})
+    push({"message": {"chat": {"id": 77, "type": "private"}, "from": {"id": 77, "first_name": "Б", "username": "boss"}, "text": "/start"}})
+    ok("adm" in buttons(77), "владелец по имени из админки узнан")
+    ok("adm" not in (msg(78, "/start"), buttons(78))[1], "чужое имя — обычный клиент")
     ok(p.poll() is None, "сервер работает")
 finally: p.kill()
 sys.exit(ok.bad > 0)

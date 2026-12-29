@@ -63,6 +63,7 @@ pub fn connect(view: Arc<Mutex<View>>, changed: Arc<dyn Fn() + Send + Sync>, log
         loop {
             let Some(st) = c.next(Duration::from_secs(1)) else { continue };
             if let Some(l) = &log { use std::io::Write; writeln!(l.lock().unwrap(), "{}", serde_json::to_string(&st).unwrap_or_default()).ok(); }
+            if !matches!(st, Status::Traffic { .. } | Status::Download { .. }) { eprintln!("{} {}", store::now(), serde_json::to_string(&st).unwrap_or_default()); }
             let mut save = None;
             {
                 let mut v = view.lock().unwrap();

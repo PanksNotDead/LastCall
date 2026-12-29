@@ -98,17 +98,40 @@ jobs:
           # 2. Окно: само подключается (как после перезапуска), снимок подключённого окна.
           $cfg = "$env:APPDATA\LastCall\settings.json"
           $j = Get-Content $cfg -Raw | ConvertFrom-Json; $j.on = $true; $j | ConvertTo-Json -Depth 8 | Set-Content $cfg -Encoding utf8
+          $jl = "$env:APPDATA\LastCall\log.txt"
+          Remove-Item $jl -ErrorAction SilentlyContinue
           $g = Start-Process win\LastCall-Windows.exe -PassThru
-          Start-Sleep 35
+          for ($i = 0; $i -lt 90; $i++) { Start-Sleep 1; if ((Test-Path $jl) -and (Select-String -Path $jl -Pattern '"connected"' -Quiet)) { break } }
+          Start-Sleep 3
           Shot "window-connected.png"
           $gui = Ip
           "Окно подключено: $gui"
+          # Как у человека: браузер открывает сайты по именам, параллельно что-то качается. Связь не должна рваться.
+          "DNS: " + ((Resolve-DnsName ya.ru -Type A -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress)
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          $sites = "https://ya.ru", "https://vk.com", "https://www.wikipedia.org", "https://github.com", "https://mail.ru", "https://www.youtube.com", "https://dzen.ru", "https://www.ozon.ru", "https://habr.com", "https://www.bing.com"
+          $okp = 0; $n = 0
+          $bg = Start-Process curl.exe -ArgumentList "-s", "-m", "150", "-o", "NUL", "https://speed.cloudflare.com/__down?bytes=200000000" -PassThru -WindowStyle Hidden
+          foreach ($round in 1..2) { foreach ($u in $sites) {
+            $n++
+            $o = "$env:TEMP\page.html"; Remove-Item $o -ErrorAction SilentlyContinue
+            $e = Start-Process $edge -ArgumentList "--headless=new", "--disable-gpu", "--no-first-run", "--user-data-dir=$env:TEMP\edge", "--dump-dom", $u -RedirectStandardOutput $o -PassThru -WindowStyle Hidden
+            if (-not $e.WaitForExit(30000)) { $e.Kill() }
+            $len = if (Test-Path $o) { (Get-Item $o).Length } else { 0 }
+            if ($len -gt 2000) { $okp++ }
+            "  $u — $len байт"
+          } }
+          Stop-Process -Id $bg.Id -Force -ErrorAction SilentlyContinue
+          Shot "window-after-browsing.png"
+          $drops = @(Select-String -Path $jl -Pattern '"waiting"|"connecting"' | Where-Object { $_.LineNumber -gt (Select-String -Path $jl -Pattern '"connected"' | Select-Object -First 1).LineNumber }).Count
+          "Страниц открылось: $okp из $n, переподключений: $drops"
+          Copy-Item $jl shots\gui-log.txt
           Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep 3
           route delete 0.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null; route delete 128.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null
           Start-Sleep 2
-          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak)
-          $res = "connected=$on direct=$direct via=$via mbit=$mbit leak=$leak after=$after gui=$gui ok=$ok"
+          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak) -and ($drops -eq 0) -and ($okp -ge $n - 3)
+          $res = "connected=$on direct=$direct via=$via mbit=$mbit leak=$leak after=$after gui=$gui pages=$okp/$n drops=$drops ok=$ok"
           $res
           $res | Out-File -Encoding utf8 shots\result.txt
           git config user.name ci; git config user.email ci@localhost

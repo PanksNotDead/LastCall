@@ -210,6 +210,10 @@ mod imp {
     pub static BYPASS_IF: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     /// Сокет к VK уходит через обычную сеть, а не в туннель: иначе связь сама себя закольцует.
     pub fn bypass(s: &UdpSocket) {
+        // Windows по ответу ICMP «порт недоступен» роняет следующий приём с WSAECONNRESET —
+        // для связи через UDP это не ошибка, отключаем.
+        let (mut off, mut got) = (0u32, 0u32);
+        unsafe { ws::WSAIoctl(s.raw() as usize, 0x9800_000C /* SIO_UDP_CONNRESET */, &mut off as *mut u32 as _, 4, std::ptr::null_mut(), 0, &mut got, std::ptr::null_mut(), None); }
         let i = BYPASS_IF.load(std::sync::atomic::Ordering::Relaxed);
         if i == 0 { return; }
         // IP_UNICAST_IF ждёт номер интерфейса в сетевом порядке байт.

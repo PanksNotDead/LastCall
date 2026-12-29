@@ -3,10 +3,11 @@ use crate::db::{Claim, Confirmed, Payment, User};
 use crate::{time, App};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};
+use crate::time::DAY;
 use std::time::Duration;
 
 #[derive(Default)]
-pub struct Tg { name: Mutex<String> }
+pub struct Tg { name: Mutex<String>, uploading: Mutex<std::collections::HashSet<i64>> }
 impl Tg { pub fn name(&self) -> String { self.name.lock().unwrap().clone() } }
 
 pub fn rub(k: i64) -> String { if k % 100 == 0 { format!("{} ₽", k / 100) } else { format!("{},{:02} ₽", k / 100, (k % 100).abs()) } }
@@ -30,7 +31,7 @@ fn call(app: &App, method: &str, body: Value, secs: u64) -> Result<Value, String
 }
 type Keys = Vec<Vec<(String, String)>>;
 fn markup(k: Keys) -> Value {
-    json!({"inline_keyboard": k.into_iter().map(|r| r.into_iter().map(|(t, d)| if d.starts_with("https://") { json!({"text": t, "url": d}) } else { json!({"text": t, "callback_data": d}) }).collect::<Vec<_>>()).collect::<Vec<_>>()})
+    json!({"inline_keyboard": k.into_iter().map(|r| r.into_iter().map(|(t, d)| if d.starts_with("https://") || d.starts_with("tg://") { json!({"text": t, "url": d}) } else { json!({"text": t, "callback_data": d}) }).collect::<Vec<_>>()).collect::<Vec<_>>()})
 }
 fn b(t: impl Into<String>, d: impl Into<String>) -> (String, String) { (t.into(), d.into()) }
 pub fn say(app: &App, chat: i64, text: &str, keys: Keys) {
@@ -70,20 +71,36 @@ pub fn poll(app: Arc<App>) {
     }
 }
 
+/// Владелец ли это. Кроме тех, кто стал владельцем по ссылке из админки, владельцами
+/// считаются имена из настройки «Владельцы в боте» (а пока она пуста — имя поддержки).
+fn is_admin(app: &App, chat: i64, from: &Value) -> bool {
+    let d = app.db.lock().unwrap();
+    if d.admins().contains(&chat) { return true; }
+    let Some(me) = from["username"].as_str().map(|n| n.to_lowercase()) else { return false };
+    let names = d.get("admin_names");
+    let names = if names.trim().is_empty() { d.get("support") } else { names };
+    let ok = names.split([',', ' ', ';', '\n']).map(|n| n.trim().trim_start_matches('@').to_lowercase()).any(|n| !n.is_empty() && n == me);
+    if ok { d.add_admin(chat).ok(); drop(d); commands(app); }
+    ok
+}
+
 fn update(app: &Arc<App>, u: &Value) {
     if let Some(m) = u.get("message") {
         let chat = m["chat"]["id"].as_i64().unwrap_or(0);
         if m["chat"]["type"] != "private" { return; }
         let from = &m["from"];
-        let admin = app.db.lock().unwrap().admins().contains(&chat);
+        let admin = is_admin(app, chat, from);
         // Владелец присылает файл приложения боту: сервер хранит его, бот раздаёт клиентам,
         // а приложения видят новую версию и обновляются через туннель.
         if let (true, Some(f)) = (admin, m["document"]["file_id"].as_str()) {
             let name = m["document"]["file_name"].as_str().unwrap_or("").to_string();
+            app.tg.uploading.lock().unwrap().remove(&chat);
             if name.ends_with(".apk") || name.ends_with(".exe") {
-                let text = match upload(app, f, &name) { Ok(t) => t, Err(e) => format!("Не сохранил {}: {e}", esc(&name)) };
-                return say(app, chat, &text, vec![]);
+                say(app, chat, &format!("Получил {}, проверяю…", esc(&name)), vec![]);
+                let (text, keys) = match upload(app, f, &name) { Ok(x) => x, Err(e) => (format!("Не сохранил {}: {e}", esc(&name)), vec![vec![b("Загрузить другой файл", "up")], vec![b("Управление", "adm")]]) };
+                return say(app, chat, &text, keys);
             }
+            return say(app, chat, "Нужен файл .apk или .exe со страницы выпуска.", vec![vec![b("Загрузить обновление", "up")]]);
         }
         let text = m["text"].as_str().unwrap_or("");
         let arg = text.strip_prefix("/start ").unwrap_or("").trim();
@@ -106,7 +123,7 @@ fn update(app: &Arc<App>, u: &Value) {
                 d.set("admin_code", &lastcall_core::hex(&lastcall_core::random::<8>())).ok();
                 drop(d);
                 commands(app);
-                return say(app, chat, "Вы владелец. Сюда будут приходить оплаты на проверку.\n\nЧтобы клиенты могли скачать приложение, пришлите мне файлы со страницы выпуска: APK для телефонов, EXE для Windows, APK админки. Новые версии присылайте так же — приложения клиентов сами предложат обновиться.", vec![]);
+                return say(app, chat, "Вы владелец. Сюда будут приходить оплаты на проверку.\n\nВсё управление — в меню «Управление» (или команда /admin): оплаты, клиенты, загрузка новых версий приложений.", vec![vec![b("⚙️ Управление", "adm")]]);
             }
         }
         if let Some(code) = arg.strip_prefix("link_") {
@@ -136,6 +153,7 @@ fn update(app: &Arc<App>, u: &Value) {
             "/invite" => press(app, chat, 0, "ref"),
             "/help" => { help(app, chat); Ok(()) }
             "/pending" if admin => { pending(app, chat); Ok(()) }
+            "/admin" if admin => press(app, chat, 0, "adm"),
             _ => { home(app, &me, 0); Ok(()) }
         };
         if let Err(e) = r { say(app, chat, &esc(&e), vec![vec![b("Меню", "home")]]); }
@@ -144,6 +162,7 @@ fn update(app: &Arc<App>, u: &Value) {
     if let Some(q) = u.get("callback_query") {
         let chat = q["from"]["id"].as_i64().unwrap_or(0);
         let msg = q["message"]["message_id"].as_i64().unwrap_or(0);
+        is_admin(app, chat, &q["from"]);
         let r = press(app, chat, msg, q["data"].as_str().unwrap_or(""));
         let mut a = json!({"callback_query_id": q["id"]});
         if let Err(e) = r { a["text"] = json!(e.chars().take(190).collect::<String>()); a["show_alert"] = json!(true); }
@@ -159,7 +178,7 @@ fn status(u: &User) -> String {
     if u.until > 0 { format!("Подписка закончилась {}", time::date(u.until)) } else { "Подписки пока нет".into() }
 }
 /// Скачивает файл из Telegram, узнаёт вид и версию, сохраняет.
-fn upload(app: &App, file_id: &str, name: &str) -> Result<String, String> {
+fn upload(app: &App, file_id: &str, name: &str) -> Result<(String, Keys), String> {
     let f = call(app, "getFile", json!({"file_id": file_id}), 30)?;
     let path = f["file_path"].as_str().ok_or("Telegram не отдал файл (больше 20 МБ?)")?;
     let token = app.db.lock().unwrap().get("bot_token");
@@ -169,10 +188,18 @@ fn upload(app: &App, file_id: &str, name: &str) -> Result<String, String> {
     let (kind, version) = crate::apps::identify(name, &data).ok_or("это не файл из выпуска LastCall (нужен APK или EXE со страницы выпуска)")?;
     let old = app.apps.get(&kind).map(|f| f.version);
     app.apps.put(&kind, &version, name, data, file_id)?;
-    let mut t = format!("Сохранено: {} {version}.", crate::apps::title(&kind));
-    match old { Some(o) if crate::apps::newer(&version, &o) => t += &format!(" Было {o}: приложения клиентов предложат обновиться."), Some(o) if o == version => t += " Эта версия уже была.", Some(o) => t += &format!(" Внимание: было {o}, это старее."), None => {} }
-    if kind != "admin" { t += "\nКлиенты получат его и по кнопке «Скачать приложение»."; }
-    Ok(t)
+    let mut t = format!("Сохранено: <b>{} {version}</b>.", crate::apps::title(&kind));
+    match &old { Some(o) if crate::apps::newer(&version, o) => t += &format!(" Было {o}: приложения сами предложат обновиться."), Some(o) if *o == version => t += " Эта версия уже была.", Some(o) => t += &format!(" Внимание: было {o}, это старее."), None => {} }
+    let mut k: Keys = vec![];
+    if kind == "admin" { t += "\nАдминка обновится в приложении владельца."; }
+    else {
+        t += "\nКлиенты получат его и по кнопке «Скачать приложение».";
+        let n = audience(app, &kind).len();
+        let fresh = old.as_ref().is_none_or(|o| crate::apps::newer(&version, o));
+        if n > 0 && fresh { t += &format!("\n\nСообщить клиентам о новой версии? Получат {}.", plural(n as i64, "человек", "человека", "человек")); k.push(vec![b("Разослать", format!("nt:{kind}")), b("Не сообщать", "adm")]); }
+    }
+    if k.is_empty() { k.push(vec![b("Управление", "adm")]); }
+    Ok((t, k))
 }
 /// Что можно скачать клиенту: админку — только владельцу. Старый способ (один APK в настройке) тоже работает.
 fn downloads(app: &App, admin: bool) -> Vec<(String, String)> {
@@ -189,6 +216,7 @@ fn home(app: &App, u: &User, msg: i64) {
     let mut t = status(u);
     if u.balance != 0 { t += &format!("\nБаланс: {}", rub(u.balance)); }
     let mut k: Keys = vec![];
+    if app.db.lock().unwrap().admins().contains(&u.tg) { k.push(vec![b("⚙️ Управление", "adm")]); }
     if u.active() { k.push(vec![b("Подключить телефон", "dev")]); }
     if trial { k.push(vec![b(format!("Попробовать {} бесплатно", plural(days, "день", "дня", "дней")), "trial")]); }
     if !u.free { k.push(vec![b(if u.until > 0 { "Продлить" } else { "Купить подписку" }, "buy")]); }
@@ -207,6 +235,10 @@ fn press(app: &Arc<App>, chat: i64, msg: i64, data: &str) -> Result<(), String> 
         let t = decide(app, n(1), p[0] == "ok")?;
         show(app, chat, msg, &t, vec![]);
         return Ok(());
+    }
+    if matches!(p[0], "adm" | "pend" | "up" | "nt" | "cl" | "cu" | "cm" | "cs" | "cb") {
+        if !app.db.lock().unwrap().admins().contains(&chat) { return Err("Это может только владелец".into()); }
+        return admin(app, chat, msg, &p);
     }
     let u = app.db.lock().unwrap().by_tg(chat).ok_or("Нажмите /start")?;
     if u.blocked { return Err("Доступ приостановлен. Напишите в поддержку".into()); }
@@ -339,10 +371,122 @@ fn commands(app: &App) {
     if let Err(e) = call(app, "setMyCommands", json!({"commands": list(&base)}), 20) { app.trouble(e); }
     call(app, "setChatMenuButton", json!({"menu_button": {"type": "commands"}}), 20).ok();
     let mut own = base.to_vec();
+    own.insert(1, ("admin", "Управление (владелец)"));
     own.push(("pending", "Оплаты на проверке"));
     let admins = app.db.lock().unwrap().admins();
     for a in admins { call(app, "setMyCommands", json!({"commands": list(&own), "scope": {"type": "chat", "chat_id": a}}), 20).ok(); }
 }
+/// Кому сообщать о новой версии: клиентам с Telegram и действующим доступом, у кого есть устройство этого вида.
+fn audience(app: &App, kind: &str) -> Vec<User> {
+    let d = app.db.lock().unwrap();
+    d.users().unwrap_or_default().into_iter().filter(|u| u.tg != 0 && u.active()).filter(|u| {
+        let ds: Vec<_> = d.devices(u.id).unwrap_or_default().into_iter().filter(|x| x.bound).collect();
+        let win = |x: &crate::db::Device| x.name.starts_with("Windows");
+        match kind { "windows" => ds.iter().any(win), _ => ds.is_empty() || ds.iter().any(|x| !win(x)) }
+    }).collect()
+}
+/// Рассылка о новой версии. Telegram пускает около 30 сообщений в секунду — шлём не быстрее.
+fn announce(app: &Arc<App>, kind: &str) -> Result<usize, String> {
+    let f = app.apps.get(kind).ok_or("Файла нет")?;
+    // Об Android сообщаем один раз на версию, сколько бы сборок под разные процессоры ни прислали.
+    let key = format!("announced_{}", if kind.starts_with("android") { "android" } else { kind });
+    if app.db.lock().unwrap().get(&key) == f.version { return Err(format!("О версии {} уже сообщали", f.version)); }
+    app.db.lock().unwrap().set(&key, &f.version)?;
+    let who = audience(app, kind);
+    let t = format!("Вышла новая версия LastCall {} — <b>{}</b>.\n\nПриложение само предложит обновиться, когда подключится. Можно и скачать здесь.", if kind == "windows" { "для Windows" } else { "для Android" }, f.version);
+    let (a, kind, n) = (app.clone(), kind.to_string(), who.len());
+    std::thread::spawn(move || for u in who { say(&a, u.tg, &t, vec![vec![b("Скачать", format!("app:{kind}"))]]); std::thread::sleep(Duration::from_millis(60)); });
+    Ok(n)
+}
+
+/// Меню владельца.
+fn admin(app: &Arc<App>, chat: i64, msg: i64, p: &[&str]) -> Result<(), String> {
+    let n = |i: usize| p.get(i).and_then(|x| x.parse::<i64>().ok()).unwrap_or(0);
+    let now = time::now();
+    match p[0] {
+        "adm" => {
+            app.tg.uploading.lock().unwrap().remove(&chat);
+            let (users, waiting, income) = { let d = app.db.lock().unwrap(); (d.users().unwrap_or_default(), d.payments(Some("claimed"), 200).unwrap_or_default().len(), d.payments(Some("confirmed"), 2000).unwrap_or_default().iter().filter(|x| x.decided > now - 30 * DAY).map(|x| x.amount).sum::<i64>()) };
+            let online = { let mut v: Vec<i64> = app.online.lock().unwrap().iter().map(|s| s.device).collect(); v.sort(); v.dedup(); v.len() };
+            let paid = users.iter().filter(|u| !u.free && u.until > now).count();
+            let soon = users.iter().filter(|u| !u.free && u.until > now && u.until < now + 3 * DAY).count();
+            let mut t = format!("<b>Управление</b>\n\nКлиентов: {}, с подпиской: {paid}, бессрочных: {}\nСейчас в сети: {}\nПолучено за 30 дней: {}", users.len(), users.iter().filter(|u| u.free).count(), plural(online as i64, "устройство", "устройства", "устройств"), rub(income));
+            if soon > 0 { t += &format!("\nЗаканчивается в ближайшие 3 дня: {soon}"); }
+            let apps = app.apps.list();
+            if !apps.is_empty() { t += "\n\nПриложения: "; t += &apps.iter().map(|f| format!("{} {}", crate::apps::title(&f.kind), f.version)).collect::<Vec<_>>().join(", "); }
+            let k = vec![
+                vec![b(if waiting > 0 { format!("💳 Оплаты на проверке: {waiting}") } else { "💳 Оплат на проверке нет".into() }, "pend")],
+                vec![b("👥 Клиенты", "cl:0")],
+                vec![b("⬆️ Загрузить обновление приложения", "up")],
+                vec![b("Моё меню клиента", "home")],
+            ];
+            show(app, chat, msg, &t, k);
+        }
+        "pend" => { pending(app, chat); }
+        "up" => {
+            app.tg.uploading.lock().unwrap().insert(chat);
+            let mut t = "<b>Загрузка обновления</b>\n\nПришлите сюда файл со страницы выпуска, как документ (скрепка → Файл):\n• <code>LastCall-Android.apk</code> — приложение для телефонов\n• <code>LastCall-Windows.exe</code> — для Windows\n• <code>LastCall-Admin.apk</code> — админка\n\nБот сам узнает, что это и какая версия, и предложит сообщить клиентам.".to_string();
+            let apps = app.apps.list();
+            if !apps.is_empty() { t += "\n\nСейчас: "; t += &apps.iter().map(|f| format!("{} {}", crate::apps::title(&f.kind), f.version)).collect::<Vec<_>>().join(", "); }
+            show(app, chat, msg, &t, vec![vec![b("Отмена", "adm")]]);
+        }
+        "nt" => {
+            let kind = p.get(1).copied().unwrap_or("");
+            let sent = announce(app, kind)?;
+            show(app, chat, msg, &format!("Сообщаю {}.", plural(sent as i64, "клиенту", "клиентам", "клиентам")), vec![vec![b("Управление", "adm")]]);
+        }
+        "cl" => {
+            let page = n(1).max(0) as usize;
+            let mut us = app.db.lock().unwrap().users()?;
+            // Сначала те, у кого срок кончается раньше всех, бессрочные — в конце.
+            us.sort_by_key(|u| if u.free { i64::MAX } else if u.until > now { u.until } else { i64::MAX - 1 - u.until.max(0) });
+            const PER: usize = 8;
+            let pages = us.len().div_ceil(PER).max(1);
+            let page = page.min(pages - 1);
+            let mut k: Keys = us.iter().skip(page * PER).take(PER).map(|u| {
+                let st = if u.blocked { "заблокирован".to_string() } else if u.free { "бессрочно".into() } else if u.until > now { format!("до {}", time::date(u.until)) } else { "без подписки".into() };
+                vec![b(format!("{} — {st}", u.name), format!("cu:{}", u.id))]
+            }).collect();
+            let mut nav = vec![];
+            if page > 0 { nav.push(b("◀️", format!("cl:{}", page - 1))); }
+            if page + 1 < pages { nav.push(b("▶️", format!("cl:{}", page + 1))); }
+            if !nav.is_empty() { k.push(nav); }
+            k.push(vec![b("Управление", "adm")]);
+            show(app, chat, msg, &format!("<b>Клиенты</b> ({}), страница {} из {pages}", us.len(), page + 1), k);
+        }
+        "cu" | "cm" | "cs" | "cb" => {
+            let id = n(1);
+            {
+                let d = app.db.lock().unwrap();
+                match p[0] {
+                    "cm" => { d.add_months(id, 1)?; }
+                    "cs" => { d.shift(id, n(2))?; }
+                    "cb" => { let u = d.user(id)?; d.edit_user(id, None, None, None, Some(!u.blocked))?; }
+                    _ => {}
+                }
+            }
+            if p[0] != "cu" { app.refresh(id); }
+            let (u, ds) = { let d = app.db.lock().unwrap(); (d.user(id)?, d.devices(id).unwrap_or_default()) };
+            let online: Vec<i64> = app.online.lock().unwrap().iter().map(|s| s.device).collect();
+            let mut t = format!("<b>{}</b>", esc(&u.name));
+            if !u.note.is_empty() { t += &format!(" {}", esc(&u.note)); }
+            t += &format!("\n{}", status(&u));
+            if u.balance != 0 { t += &format!("\nБаланс: {}", rub(u.balance)); }
+            if !u.payer.is_empty() { t += &format!("\nПлатит как: {}", esc(&u.payer)); }
+            for (i, x) in ds.iter().take(u.devices.max(1) as usize).enumerate() {
+                t += &format!("\n{}. {}{}", i + 1, if !x.bound { "свободно".to_string() } else if x.name.is_empty() { "устройство".into() } else { esc(&x.name) }, if online.contains(&x.id) { " — в сети" } else { "" });
+            }
+            let mut k: Keys = vec![];
+            if !u.free { k.push(vec![b("+1 месяц", format!("cm:{id}")), b("+7 дней", format!("cs:{id}:7")), b("−7 дней", format!("cs:{id}:-7"))]); }
+            k.push(vec![b(if u.blocked { "Разблокировать" } else { "Заблокировать" }, format!("cb:{id}"))]);
+            k.push(vec![b("« Клиенты", "cl:0"), b("Управление", "adm")]);
+            show(app, chat, msg, &t, k);
+        }
+        _ => return Err("Кнопка устарела, нажмите /admin".into()),
+    }
+    Ok(())
+}
+
 fn help(app: &App, chat: i64) {
     let support = app.db.lock().unwrap().get("support");
     let mut t = "Как подключиться:\n1. /app — скачайте и установите приложение LastCall.\n2. /buy — оформите подписку, или попробуйте бесплатно в /start.\n3. /connect — получите ссылку и вставьте её в приложение.\n4. Нажмите в приложении «Подключить».".to_string();

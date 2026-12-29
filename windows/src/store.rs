@@ -66,3 +66,23 @@ pub fn replace_self(new: &std::path::Path) -> Result<(), String> {
     std::process::Command::new(&me).arg("--updated").spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
+
+pub fn journal_path() -> PathBuf { dir().join("log.txt") }
+/// Журнал работы: всё, что программа пишет о себе, — в файл рядом с настройками (у окна нет консоли).
+/// Большой журнал откладывается в log.old.txt.
+pub fn journal() {
+    use std::os::windows::io::AsRawHandle;
+    let p = journal_path();
+    std::fs::create_dir_all(dir()).ok();
+    if std::fs::metadata(&p).map(|m| m.len() > 2 << 20).unwrap_or(false) { std::fs::rename(&p, dir().join("log.old.txt")).ok(); }
+    let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) else { return };
+    unsafe { windows_sys::Win32::System::Console::SetStdHandle(windows_sys::Win32::System::Console::STD_ERROR_HANDLE, f.as_raw_handle() as _); }
+    std::mem::forget(f);
+    eprintln!("\n=== LastCall {} запущен {}", env!("CARGO_PKG_VERSION"), now());
+}
+/// Местное время для журнала.
+pub fn now() -> String {
+    let mut t: windows_sys::Win32::Foundation::SYSTEMTIME = unsafe { std::mem::zeroed() };
+    unsafe { windows_sys::Win32::System::SystemInformation::GetLocalTime(&mut t) };
+    format!("{:02}.{:02} {:02}:{:02}:{:02}", t.wDay, t.wMonth, t.wHour, t.wMinute, t.wSecond)
+}

@@ -244,25 +244,26 @@ public final class AdminActivity extends Activity {
         Ui.toggle(c, "Заблокировать", u.optBoolean("blocked"), v -> act("Сохранено", op("user_edit", "id", id, "blocked", v)));
         Ui.row(c, "Удалить клиента", null, Ui.BAD, () -> Ui.confirm(this, "Удалить клиента?", u.optString("name") + " потеряет доступ, баланс и историю. Отменить это нельзя.", "Удалить", () -> { user = 0; act("Удалён", op("user_delete", "id", id)); }));
     }
-    /** Срок: быстрые кнопки, выбор даты в календаре или своё число дней. */
+    /** Срок: на месяц вперёд, до выбранной даты или на своё число дней. */
     private void shift(JSONObject u) {
         long id = u.optLong("id");
-        String[] t = {"+1 день", "+3 дня", "+7 дней", "+1 месяц (30 дней)", "−1 день", "−7 дней", "До даты…", "Своё число дней…"};
-        long[] days = {1, 3, 7, 30, -1, -7};
+        String[] t = {"+1 месяц", "До даты…", "Своё число дней…"};
         Ui.dialog(this, "Изменить срок").setItems(t, (x, w) -> {
-            if (w < days.length) act("Срок изменён", op("user_shift", "id", id, "days", days[w]));
-            else if (w == 6) {
+            if (w == 0) act("Срок продлён на месяц", op("user_months", "id", id, "months", 1));
+            else if (w == 1) {
                 long now = System.currentTimeMillis() / 1000, until = Math.max(u.optLong("until"), now);
-                java.util.Calendar cal = java.util.Calendar.getInstance();
+                java.util.TimeZone msk = java.util.TimeZone.getTimeZone("Europe/Moscow");
+                java.util.Calendar cal = java.util.Calendar.getInstance(msk);
                 cal.setTimeInMillis(until * 1000);
-                new android.app.DatePickerDialog(this, (v, y, m, dd) -> {
-                    java.util.Calendar to = java.util.Calendar.getInstance();
+                android.app.DatePickerDialog dp = new android.app.DatePickerDialog(this, (v, y, m, dd) -> {
+                    java.util.Calendar to = java.util.Calendar.getInstance(msk);
                     to.setTimeInMillis(until * 1000);
                     to.set(y, m, dd);
-                    long diff = Math.round((to.getTimeInMillis() / 1000.0 - until) / 86400.0);
-                    if (diff != 0) act("Срок изменён", op("user_shift", "id", id, "days", diff));
-                }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH)).show();
-            } else number("Сколько дней добавить?", "Дней (можно с минусом)", "7", n -> act("Срок изменён", op("user_shift", "id", id, "days", n)));
+                    act("Срок: до " + String.format(java.util.Locale.ROOT, "%02d.%02d.%d", dd, m + 1, y), op("user_until", "id", id, "until", to.getTimeInMillis() / 1000));
+                }, cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH), cal.get(java.util.Calendar.DAY_OF_MONTH));
+                dp.getDatePicker().setMinDate(System.currentTimeMillis() - 86400000L);
+                dp.show();
+            } else number("Сколько дней добавить?", "Дней (с минусом — убавить)", "7", n -> act("Срок изменён", op("user_shift", "id", id, "days", n)));
         }).show();
     }
     private void device(JSONObject d) {
@@ -368,9 +369,9 @@ public final class AdminActivity extends Activity {
 
         c = Ui.card(box);
         c.addView(Ui.head(this, "Настройки"));
-        String[][] f = {{"bot_token", "Токен бота"}, {"support", "Поддержка: @имя в Telegram"}, {"sbp_bank", "Банк для перевода по СБП"}, {"sbp_name", "Получатель, как в банке (необязательно)"}, {"price_first", "Первое устройство, ₽ в месяц"}, {"price_more", "Каждое следующее, ₽ в месяц"}, {"max_devices", "Устройств в боте, не больше"}, {"trial_days", "Пробный период, дней (0 — выключен)"}, {"credit_hours", "Доступ после «Я оплатил», часов (0 — выключен)"}, {"ref_inviter_days", "Пригласившему за друга, дней"}, {"ref_days", "Другу по приглашению, дней"}};
+        String[][] f = {{"bot_token", "Токен бота"}, {"admin_names", "Владельцы в боте: @имя (можно несколько через запятую)"}, {"support", "Поддержка: @имя в Telegram"}, {"sbp_bank", "Банк для перевода по СБП"}, {"sbp_name", "Получатель, как в банке (необязательно)"}, {"price_first", "Первое устройство, ₽ в месяц"}, {"price_more", "Каждое следующее, ₽ в месяц"}, {"max_devices", "Устройств в боте, не больше"}, {"trial_days", "Пробный период, дней (0 — выключен)"}, {"credit_hours", "Доступ после «Я оплатил», часов (0 — выключен)"}, {"ref_inviter_days", "Пригласившему за друга, дней"}, {"ref_days", "Другу по приглашению, дней"}};
         EditText[] e = new EditText[f.length];
-        for (int i = 0; i < f.length; i++) { e[i] = Ui.field(c, f[i][1], set.optString(f[i][0]), i >= 4); if (i == 0) e[i].setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD); }
+        for (int i = 0; i < f.length; i++) { e[i] = Ui.field(c, f[i][1], set.optString(f[i][0]), i >= 5); if (i == 0) e[i].setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD); }
         boolean[] ref = {set.optString("ref_on").equals("1")};
         Ui.toggle(c, "Приглашения друзей", ref[0], v -> ref[0] = v);
         Ui.add(c, Ui.button(this, "Сохранить настройки", true, () -> {

@@ -31,7 +31,10 @@ impl Net {
     pub fn new() -> Result<Net, String> {
         let w = load()?;
         let adapter = match Adapter::open(&w, "LastCall") { Ok(a) => a, Err(_) => Adapter::create(&w, "LastCall", "LastCall", None).map_err(|e| format!("не удалось создать сетевой адаптер: {e}"))? };
-        Ok(Net { _wintun: w, adapter, session: None, ip: String::new(), routed: false })
+        // Маршруты могли остаться после аварийного выхода — убираем.
+        let mut n = Net { _wintun: w, adapter, session: None, ip: String::new(), routed: true };
+        n.unroute();
+        Ok(n)
     }
 
     /// Поднимает интерфейс с адресом от сервера. Возвращает интерфейс для ядра,
@@ -67,12 +70,23 @@ impl Net {
             crate::store::quiet("route", &["delete", dst, "mask", mask, GATEWAY]);
             if crate::store::quiet("route", &["add", dst, "mask", mask, GATEWAY, "metric", "3", "if", &i]).is_none() { self.unroute(); return Err("система не дала изменить маршруты".into()); }
         }
+        // IPv6 тоже в туннель (сервер его не возит): иначе браузер идёт к сайту по IPv6 мимо VPN,
+        // упирается в защиту от утечек и показывает ошибку. Адреса IPv6 у туннеля нет, поэтому
+        // Windows сама выбирает IPv4, а IPv6 к интернету просто недоступен.
+        for dst in ["::/1", "8000::/1"] {
+            crate::store::quiet("netsh", &["interface", "ipv6", "delete", "route", dst, &format!("interface={i}"), "store=active"]);
+            crate::store::quiet("netsh", &["interface", "ipv6", "add", "route", dst, &format!("interface={i}"), "metric=3", "store=active"]);
+        }
+        crate::store::quiet("ipconfig", &["/flushdns"]);
         self.routed = true;
         Ok(())
     }
     /// Пока связи нет, интернет идёт как обычно: иначе не до чего было бы достучаться, чтобы переподключиться.
     pub fn unroute(&mut self) {
+        if !self.routed { return; }
         for (dst, mask) in [("0.0.0.0", "128.0.0.0"), ("128.0.0.0", "128.0.0.0")] { crate::store::quiet("route", &["delete", dst, "mask", mask, GATEWAY]); }
+        let i = self.index().to_string();
+        for dst in ["::/1", "8000::/1"] { crate::store::quiet("netsh", &["interface", "ipv6", "delete", "route", dst, &format!("interface={i}"), "store=active"]); }
         self.routed = false;
     }
     pub fn index(&self) -> u32 { self.adapter.get_adapter_index().unwrap_or(0) }

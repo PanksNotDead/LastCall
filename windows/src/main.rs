@@ -28,6 +28,9 @@ fn main() {
         let code = core::test(a.get(2).cloned().unwrap_or_default(), a.get(3).cloned().unwrap_or("auto".into()), a.get(4).cloned().unwrap_or("lastcall-test.log".into()), a.get(5).and_then(|s| s.parse().ok()).unwrap_or(60));
         std::process::exit(code);
     }
+    // Окно ведёт журнал всегда: по нему видно, почему связь прервалась.
+    store::journal();
+    if std::env::var_os("LASTCALL_TRACE").is_none() { std::env::set_var("LASTCALL_TRACE", "1"); }
     if let Err(e) = ui::run() { ui::fatal(&e); }
 }
 

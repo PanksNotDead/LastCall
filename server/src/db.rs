@@ -39,9 +39,9 @@ CREATE TABLE IF NOT EXISTS ledger(id INTEGER PRIMARY KEY AUTOINCREMENT, user INT
 CREATE INDEX IF NOT EXISTS pay_user ON payments(user, status);
 ";
 /// Настройки, которые можно менять из админки, и их начальные значения.
-pub const SETTINGS: [(&str, &str); 12] = [
+pub const SETTINGS: [(&str, &str); 13] = [
     ("price_first", "250"), ("price_more", "100"), ("max_devices", "5"), ("trial_days", "2"), ("ref_on", "1"), ("ref_inviter_days", "7"), ("ref_days", "3"),
-    ("credit_hours", "24"), ("sbp_bank", ""), ("sbp_name", ""), ("support", ""), ("bot_token", ""),
+    ("credit_hours", "24"), ("sbp_bank", ""), ("sbp_name", ""), ("support", ""), ("bot_token", ""), ("admin_names", ""),
 ];
 
 fn user(r: &Row) -> rusqlite::Result<User> {
@@ -138,6 +138,20 @@ impl Db {
     pub fn shift(&self, id: i64, days: i64) -> Res<User> {
         let u = self.user(id)?;
         self.run("UPDATE users SET until=? WHERE id=?", [u.until.max(now()) + days * DAY, id])?;
+        self.user(id)
+    }
+    /// Продлевает на календарные месяцы: от конца срока, а если он прошёл — от сегодня.
+    pub fn add_months(&self, id: i64, months: i64) -> Res<User> {
+        if !(1..=36).contains(&months) { return Err("От 1 до 36 месяцев".into()); }
+        let u = self.user(id)?;
+        self.run("UPDATE users SET until=? WHERE id=?", [crate::time::add_months(u.until.max(now()), months), id])?;
+        self.user(id)
+    }
+    /// Ставит конец срока на заданный момент (не в прошлом).
+    pub fn set_until(&self, id: i64, until: i64) -> Res<User> {
+        if until < now() - DAY { return Err("Дата уже прошла".into()); }
+        self.user(id)?;
+        self.run("UPDATE users SET until=? WHERE id=?", [until, id])?;
         self.user(id)
     }
     /// Привязывает Telegram к клиенту, заведённому вручную.

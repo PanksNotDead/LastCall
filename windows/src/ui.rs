@@ -32,8 +32,11 @@ const BAD: u32 = 0xFFFF9C93;
 const PRESS: u32 = 0xFF241A42;
 const TICK_OFF: u32 = 0xFF3A2D5C;
 
-const W: f32 = 400.0;
-const H: f32 = 790.0;
+/// Ширина окна; высота подстраивается под содержимое.
+const W: f32 = 330.0;
+const H: f32 = 560.0;
+const M: f32 = 16.0;
+const WM_FIT: u32 = WM_APP + 3;
 const WM_TRAY: u32 = WM_APP + 1;
 const WM_NOTICE: u32 = WM_APP + 2;
 const TIMER: usize = 1;
@@ -55,6 +58,8 @@ struct App {
     hover: Hit,
     pressed: Hit,
     rows: Vec<(f32, f32, Action)>,
+    /// Нижний край нарисованного: под него подгоняется высота окна.
+    bottom: f32,
     dial: (f32, f32, f32),
     welcome_btn: (f32, f32, f32, f32),
     lit: f32,
@@ -95,8 +100,8 @@ pub fn run() -> Result<(), String> {
         let (w, h) = (r.right - r.left, r.bottom - r.top);
         let (sw, sh) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
         let title = wide("LastCall");
-        let fonts = Fonts { title: font("Segoe UI Semibold", 30.0 * scale), head: font("Segoe UI Semibold", 20.0 * scale), text: font("Segoe UI", 16.5 * scale), small: font("Segoe UI", 14.0 * scale), dial: font("Segoe UI Semibold", 25.0 * scale) };
-        APP.with(|a| *a.borrow_mut() = Some(App { conn: None, view: Arc::new(Mutex::new(View::default())), scale, hover: Hit::None, pressed: Hit::None, rows: vec![], dial: (0.0, 0.0, 0.0), welcome_btn: (0.0, 0.0, 0.0, 0.0), lit: 0.0, start: Instant::now(), installing: false, logging_in: false, vk_note: String::new(), fonts }));
+        let fonts = Fonts { title: font("Segoe UI Semibold", 21.0 * scale), head: font("Segoe UI Semibold", 16.5 * scale), text: font("Segoe UI", 14.5 * scale), small: font("Segoe UI", 12.0 * scale), dial: font("Segoe UI Semibold", 19.0 * scale) };
+        APP.with(|a| *a.borrow_mut() = Some(App { conn: None, view: Arc::new(Mutex::new(View::default())), scale, hover: Hit::None, pressed: Hit::None, rows: vec![], dial: (0.0, 0.0, 0.0), welcome_btn: (0.0, 0.0, 0.0, 0.0), bottom: 0.0, lit: 0.0, start: Instant::now(), installing: false, logging_in: false, vk_note: String::new(), fonts }));
         let h_ = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), style, (sw - w) / 2, ((sh - h) / 2).max(0), w, h, std::ptr::null_mut(), std::ptr::null_mut(), inst, std::ptr::null());
         if h_.is_null() { return Err("окно не создалось".into()); }
         HWND_.store(h_ as isize, Ordering::Relaxed);
@@ -145,6 +150,16 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRES
         WM_CLOSE => { ShowWindow(h, SW_HIDE); 0 }
         WM_DESTROY => { PostQuitMessage(0); 0 }
         WM_NOTICE => { changed(); 0 }
+        WM_FIT => {
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: w as i32 };
+            let mut c: RECT = std::mem::zeroed();
+            GetClientRect(h, &mut c);
+            r.right = c.right;
+            AdjustWindowRect(&mut r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, 0);
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+            InvalidateRect(h, std::ptr::null(), 0);
+            0
+        }
         WM_TIMER => { InvalidateRect(h, std::ptr::null(), 0); 0 }
         WM_MOUSEMOVE => {
             let (x, y) = xy(l);
@@ -192,7 +207,7 @@ impl App {
         let (bx, by, bw, bh) = self.welcome_btn;
         if bw > 0.0 && x >= bx && x <= bx + bw && y >= by && y <= by + bh { return Hit::Welcome; }
         let s = self.scale;
-        for (i, (top, h, _)) in self.rows.iter().enumerate() { if y >= *top && y <= top + h && x >= 24.0 * s && x <= (W - 24.0) * s { return Hit::Row(i); } }
+        for (i, (top, h, _)) in self.rows.iter().enumerate() { if y >= *top && y <= top + h && x >= M * s && x <= (W - M) * s { return Hit::Row(i); } }
         Hit::None
     }
 }
@@ -280,13 +295,13 @@ fn tray_menu() {
     unsafe {
         let m = CreatePopupMenu();
         let on = matches!(phase(), Phase::On | Phase::Busy);
-        for (id, t) in [(1usize, "Открыть"), (2, if on { "Отключить" } else { "Подключить" }), (3, "Выйти")] { let w = wide(t); AppendMenuW(m, MF_STRING, id, w.as_ptr()); }
+        for (id, t) in [(1usize, "Открыть"), (2, if on { "Отключить" } else { "Подключить" }), (4, "Журнал работы"), (3, "Выйти")] { let w = wide(t); AppendMenuW(m, MF_STRING, id, w.as_ptr()); }
         let mut p = POINT { x: 0, y: 0 };
         GetCursorPos(&mut p);
         SetForegroundWindow(hwnd());
         let r = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, p.x, p.y, 0, hwnd(), std::ptr::null());
         DestroyMenu(m);
-        match r { 1 => show(), 2 => if store::load().link.is_empty() { show() } else { toggle() }, 3 => quit(), _ => {} }
+        match r { 1 => show(), 2 => if store::load().link.is_empty() { show() } else { toggle() }, 3 => quit(), 4 => { std::process::Command::new("notepad.exe").arg(store::journal_path()).spawn().ok(); } _ => {} }
     }
 }
 
@@ -429,6 +444,9 @@ unsafe fn paint(h: HWND) {
     DeleteDC(mem);
     EndPaint(h, &ps);
     if !animate { KillTimer(h, TIMER); }
+    // Окно ровно по содержимому: подгоняем высоту после рисования.
+    let want = with(|a| a.bottom).unwrap_or(0.0) as i32;
+    if want > 0 && (want - rc.bottom).abs() > 2 { PostMessageW(h, WM_FIT, want as usize, 0); }
 }
 
 /// Рисует экран; true — нужна анимация.
@@ -436,27 +454,28 @@ unsafe fn draw(a: &mut App, g: &G) -> bool {
     let s = a.scale;
     let v = a.view.lock().unwrap().clone();
     let st = store::load();
-    let (m, w) = (24.0 * s, (W - 48.0) * s);
+    let (m, w) = (M * s, (W - 2.0 * M) * s);
     a.rows.clear();
     a.dial = (0.0, 0.0, 0.0);
     a.welcome_btn = (0.0, 0.0, 0.0, 0.0);
     if st.link.is_empty() {
-        let mut y = 220.0 * s;
-        y += g.text("Подключение", a.fonts.title, TEXT, m, y, w, false) + 12.0 * s;
-        y += g.text("Скопируйте ссылку, которую прислал бот или владелец, и нажмите кнопку ниже. Ссылка начинается с lastcall://", a.fonts.text, SOFT, m, y, w, false) + 28.0 * s;
-        let bh = 52.0 * s;
+        let mut y = 40.0 * s;
+        y += g.text("Подключение", a.fonts.title, TEXT, m, y, w, false) + 10.0 * s;
+        y += g.text("Скопируйте ссылку, которую прислал бот или владелец, и нажмите кнопку ниже. Ссылка начинается с lastcall://", a.fonts.text, SOFT, m, y, w, false) + 22.0 * s;
+        let bh = 46.0 * s;
         let hot = a.hover == Hit::Welcome;
         g.round(m, y, w, bh, 14.0 * s, if a.pressed == Hit::Welcome { mix(DEEP, 0xFF000000, 0.2) } else if hot { mix(DEEP, ACCENT, 0.15) } else { DEEP }, 0);
-        g.text("Вставить ссылку из буфера обмена", a.fonts.head, TEXT, m, y + 13.0 * s, w, true);
+        g.text("Вставить ссылку", a.fonts.head, TEXT, m, y + 12.0 * s, w, true);
         a.welcome_btn = (m, y, w, bh);
+        a.bottom = y + bh + 40.0 * s;
         return false;
     }
-    g.text("LastCall", a.fonts.title, TEXT, m, 18.0 * s, w, false);
+    g.text("LastCall", a.fonts.title, TEXT, m, 10.0 * s, w, false);
 
     // Диск из 48 делений: при подключении по нему бежит «гудок», на связи он горит целиком.
     let (on, busy) = (v.phase == Phase::On, v.phase == Phase::Busy);
     a.lit += ((if on { 1.0 } else { 0.0 }) - a.lit) * 0.12;
-    let (cx, cy, r) = (W / 2.0 * s, 205.0 * s, 125.0 * s);
+    let (cx, cy, r) = (W / 2.0 * s, 148.0 * s, 92.0 * s);
     a.dial = (cx, cy, r);
     let hot = a.hover == Hit::Dial || a.pressed == Hit::Dial;
     g.fill(if hot { PRESS } else { CARD }, |b| { GdipFillEllipse(g.0, b, cx - r * 0.76, cy - r * 0.76, r * 1.52, r * 1.52); });
@@ -466,7 +485,7 @@ unsafe fn draw(a: &mut App, g: &G) -> bool {
         let mut k = a.lit;
         if busy { let d = (head - i as f32 + 48.0) % 48.0; k = (1.0 - d / 16.0).max(0.0); }
         let mut pen = std::ptr::null_mut();
-        GdipCreatePen1(mix(TICK_OFF, if on { GOOD } else { ACCENT }, k), 3.4 * s, UnitPixel, &mut pen);
+        GdipCreatePen1(mix(TICK_OFF, if on { GOOD } else { ACCENT }, k), 2.8 * s, UnitPixel, &mut pen);
         GdipSetPenStartCap(pen, LineCapRound);
         GdipSetPenEndCap(pen, LineCapRound);
         let (i_, o_) = (r * (0.87 - 0.02 * k), r * 0.97);
@@ -474,38 +493,38 @@ unsafe fn draw(a: &mut App, g: &G) -> bool {
         GdipDeletePen(pen);
     }
     let label = if on { "Отключить" } else if busy { "Отмена" } else { "Подключить" };
-    g.text(label, a.fonts.dial, TEXT, cx - r, cy - 17.0 * s, r * 2.0, true);
+    g.text(label, a.fonts.dial, TEXT, cx - r, cy - 13.0 * s, r * 2.0, true);
 
-    let mut y = cy + r + 22.0 * s;
+    let mut y = cy + r + 14.0 * s;
     let (status, color) = match v.phase { Phase::Off => ("Не подключено".to_string(), TEXT), Phase::On => (v.text.clone(), GOOD), Phase::Denied => (v.text.clone(), BAD), Phase::Busy => (v.text.clone(), TEXT) };
-    y += g.text(&status, a.fonts.head, color, m, y, w, true) + 6.0 * s;
+    y += g.text(&status, a.fonts.head, color, m, y, w, true) + 4.0 * s;
     if on {
         let mut d = if v.mode == "video" { "Видео".to_string() } else { format!("Ретрансляторы, {}", plural(v.links as i64, "канал", "канала", "каналов")) };
         if v.rtt > 0 && v.rtt < 9000 { d += &format!(", {} мс", v.rtt); }
-        d += &format!("\nПринято {}, отправлено {}", size(v.rx), size(v.tx));
-        if v.fenced { d += "\nВесь трафик компьютера идёт только через VPN"; }
+        d += &format!("\n↓ {}   ↑ {}", size(v.rx), size(v.tx));
+        if v.fenced { d += "\nВесь трафик — только через VPN"; }
         y += g.text(&d, a.fonts.small, SOFT, m, y, w, true);
     }
     if !v.fence_error.is_empty() { y += 4.0 * s + g.text(&format!("Защита от утечек не включилась: {}", v.fence_error), a.fonts.small, WARN, m, y + 4.0 * s, w, true); }
-    y = y.max(cy + r + 110.0 * s);
+    y = y.max(cy + r + 50.0 * s) + 8.0 * s;
 
     // Срок.
     let now = lastcall_core::unix_ms() as i64 / 1000;
     let until = if v.until != 0 { v.until } else { st.until };
     let (ut, uc) = if until == 0 { (if on { "Доступ бессрочный".to_string() } else { "Срок появится после подключения".to_string() }, TEXT) } else if until < now { ("Подписка закончилась".to_string(), BAD) } else { let left = until - now; (format!("Подписка до {}{}", date(until), if left < 4 * 86400 { format!("\nОсталось {}", plural(((left + 43200) / 86400).max(1), "день", "дня", "дней")) } else { String::new() }), if left < 4 * 86400 { WARN } else { TEXT }) };
-    let pad = 16.0 * s;
+    let pad = 12.0 * s;
     let th = text_height(g, &ut, a.fonts.text, w - 2.0 * pad);
-    g.round(m, y, w, th + 2.0 * pad, 18.0 * s, CARD, LINE);
+    g.round(m, y, w, th + 2.0 * pad, 14.0 * s, CARD, LINE);
     g.text(&ut, a.fonts.text, uc, m + pad, y + pad, w - 2.0 * pad, false);
-    y += th + 2.0 * pad + 12.0 * s;
+    y += th + 2.0 * pad + 8.0 * s;
 
     // Строки настроек.
-    let mode = match st.mode.as_str() { "relay" => "Только ретрансляторы", "video" => "Только видео", _ => "Автоматически: быстрый, а если не работает — видео" };
-    let vkline = if !a.vk_note.is_empty() && st.vk.is_none() { a.vk_note.clone() } else { st.vk.as_ref().map_or("Не нужен, пока VK пускает гостей. Войти".to_string(), |x| format!("{} — нажмите, чтобы выйти", x.name)) };
+    let mode = match st.mode.as_str() { "relay" => "Только ретрансляторы", "video" => "Только видео", _ => "Автоматически" };
+    let vkline = if !a.vk_note.is_empty() && st.vk.is_none() { a.vk_note.clone() } else { st.vk.as_ref().map_or("Не выполнен. Нажмите, чтобы войти".to_string(), |x| format!("{} — нажмите, чтобы выйти", x.name)) };
     let mut rows: Vec<(String, String, u32, Action)> = vec![
         ("Режим".into(), mode.into(), TEXT, Action::Mode),
         ("Аккаунт VK".into(), vkline, TEXT, Action::Vk),
-        ("Вставить новую ссылку".into(), "Из буфера обмена".into(), TEXT, Action::Paste),
+        ("Новая ссылка".into(), "Вставить из буфера обмена".into(), TEXT, Action::Paste),
     ];
     let off = offered();
     if !off.is_empty() || v.dl.is_some() || v.dl_ready.is_some() {
@@ -513,23 +532,23 @@ unsafe fn draw(a: &mut App, g: &G) -> bool {
             (_, Some(_)) => "Скачано. Нажмите, чтобы установить".to_string(),
             (Some((d, t)), _) => if *t > 0 { format!("Скачиваем: {} %", d * 100 / t) } else { "Скачиваем…".to_string() },
             _ if !v.dl_error.is_empty() => format!("Не получилось: {}. Нажмите, чтобы повторить", v.dl_error),
-            _ => format!("Сейчас {}. Нажмите, чтобы скачать через LastCall", env!("CARGO_PKG_VERSION")),
+            _ => format!("Сейчас {}. Нажмите, чтобы скачать", env!("CARGO_PKG_VERSION")),
         };
         rows.push((format!("Обновление до {}", if off.is_empty() { "новой версии".into() } else { off }), sub, GOOD, Action::Update));
     }
-    let heights: Vec<f32> = rows.iter().map(|r| (text_height(g, &r.0, a.fonts.text, w - 2.0 * pad) + text_height(g, &r.1, a.fonts.small, w - 2.0 * pad) + 20.0 * s).max(56.0 * s)).collect();
-    let total: f32 = heights.iter().sum::<f32>() + 2.0 * 8.0 * s;
-    g.round(m, y, w, total, 18.0 * s, CARD, LINE);
-    let mut ry = y + 8.0 * s;
+    let heights: Vec<f32> = rows.iter().map(|r| (text_height(g, &r.0, a.fonts.text, w - 2.0 * pad) + text_height(g, &r.1, a.fonts.small, w - 2.0 * pad) + 16.0 * s).max(46.0 * s)).collect();
+    let total: f32 = heights.iter().sum::<f32>() + 2.0 * 6.0 * s;
+    g.round(m, y, w, total, 14.0 * s, CARD, LINE);
+    let mut ry = y + 6.0 * s;
     for (i, (r, hgt)) in rows.iter().zip(&heights).enumerate() {
         let hit = Hit::Row(i);
         if a.hover == hit || a.pressed == hit { g.round(m + 6.0 * s, ry, w - 12.0 * s, *hgt, 10.0 * s, if a.pressed == hit { 0x33C88BFF } else { 0x22C88BFF }, 0); }
-        let t1 = g.text(&r.0, a.fonts.text, r.2, m + pad, ry + 10.0 * s, w - 2.0 * pad, false);
-        g.text(&r.1, a.fonts.small, SOFT, m + pad, ry + 10.0 * s + t1, w - 2.0 * pad, false);
+        let t1 = g.text(&r.0, a.fonts.text, r.2, m + pad, ry + 8.0 * s, w - 2.0 * pad, false);
+        g.text(&r.1, a.fonts.small, SOFT, m + pad, ry + 8.0 * s + t1, w - 2.0 * pad, false);
         a.rows.push((ry, *hgt, r.3));
         ry += hgt;
     }
-    let _ = ACCENT;
+    a.bottom = y + total + M * s;
     busy || (a.lit - if on { 1.0 } else { 0.0 }).abs() > 0.01
 }
 unsafe fn text_height(g: &G, s: &str, font: *mut GpFont, w: f32) -> f32 {

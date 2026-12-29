@@ -69,6 +69,8 @@ fn op(app: &Arc<App>, v: &Value) -> Result<Value, String> {
         "user_edit" => { let u = lock().edit_user(id, s("name"), s("note"), v["free"].as_bool(), v["blocked"].as_bool())?; touch(json!(u)) }
         "user_devices" => { let u = lock().set_devices(id, n("devices"))?; touch(json!(u)) }
         "user_shift" => { let u = lock().shift(id, n("days"))?; touch(json!(u)) }
+        "user_months" => { let u = lock().add_months(id, n("months"))?; touch(json!(u)) }
+        "user_until" => { let u = lock().set_until(id, n("until"))?; touch(json!(u)) }
         "user_delete" => { lock().delete_user(id)?; touch(json!(true)) }
         "user_cash" => { let c = lock().cash(id, n("devices"), n("months"))?; tg::confirmed(app, &c); touch(json!(c.user)) }
         "user_balance" => { lock().balance(id, n("rubles") * 100, "владелец")?; touch(json!(true)) }
