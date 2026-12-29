@@ -63,8 +63,8 @@ try:
     msg(20, "/start ref_" + str(user(10)["id"]), "Друг")
     ok("Как вас зовут в банке" in tap(20, "o:1:1"), "перед первой оплатой бот спрашивает имя отправителя")
     ok("первую букву" in msg(20, "12345"), "цифры вместо имени не принимаются")
-    t = msg(20, "Пётр  С."); pid = next(b for b in buttons(20) if b.startswith("paid:")); s = re.search(r"<b>([\d,]+) ₽", t).group(1)
-    ok(249 < float(s.replace(",", ".")) < 250 and "номер владельца в <b>Банк" in t and "+7" not in t and "Пётр С." in t, f"счёт на {s} ₽: банк без номера, имя отправителя")
+    t = msg(20, "Пётр  С."); pid = next(b for b in buttons(20) if b.startswith("paid:")); s = re.search(r"Переведите ([\d,]+) ₽", t).group(1)
+    ok(249 < float(s.replace(",", ".")) < 250 and "номер владельца в Банк" in t and "+7" not in t and "Пётр С." in t, f"счёт на {s} ₽: банк без номера, имя отправителя")
     ok("на 24 часа" in t and "Номера нет" in t and any(x.get("url") == "https://t.me/help" for m, b in sent for r in (b.get("reply_markup") or {}).get("inline_keyboard", []) for x in r), "в счёте сказано про 24 часа и есть поддержка")
     ok("не ваша" in tap(10, pid), "чужую заявку отметить нельзя")
     t = tap(20, pid); n = pid.split(":")[1]
