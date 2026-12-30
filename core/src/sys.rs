@@ -242,7 +242,7 @@ mod imp {
             sa.sin_addr.S_un.S_addr = u32::from_ne_bytes(v4.ip().octets());
             if ws::connect(s, &sa as *const ws::SOCKADDR_IN as *const ws::SOCKADDR, std::mem::size_of::<ws::SOCKADDR_IN>() as i32) != 0 {
                 let e = ws::WSAGetLastError();
-                if e != ws::WSAEWOULDBLOCK as _ { return Err(io::Error::from_raw_os_error(e as i32)); }
+                if e != ws::WSAEWOULDBLOCK { return Err(io::Error::from_raw_os_error(e as i32)); }
             }
             let mut p = [ws::WSAPOLLFD { fd: s, events: ws::POLLWRNORM as _, revents: 0 }];
             if ws::WSAPoll(p.as_mut_ptr(), 1, t.as_millis().min(60_000) as i32) <= 0 { return Err(io::Error::new(io::ErrorKind::TimedOut, "нет ответа")); }
