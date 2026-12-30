@@ -1,0 +1,1 @@
+connected=True direct=ip=64.236.153.144 via=ip=172.202.119.178 mbit=5.5 leak= self=0 after=ip=64.236.153.144 gui=ip=172.202.119.178 pages=18/20 drops=0 back=True video=ip=172.202.119.178/0 ok=True
