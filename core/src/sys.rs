@@ -229,6 +229,9 @@ mod imp {
         let i = BYPASS_IF.load(std::sync::atomic::Ordering::Relaxed);
         let std::net::SocketAddr::V4(v4) = a else { return std::net::TcpStream::connect_timeout(a, t) };
         if i == 0 { return std::net::TcpStream::connect_timeout(a, t); }
+        // Сокеты Windows готовит стандартная библиотека при первом сокете (WSAStartup) — делаем это заранее.
+        static INIT: std::sync::Once = std::sync::Once::new();
+        INIT.call_once(|| { let _ = UdpSocket::bind("127.0.0.1:0"); });
         unsafe {
             let s = ws::socket(ws::AF_INET as _, ws::SOCK_STREAM as _, ws::IPPROTO_TCP as _);
             if s == ws::INVALID_SOCKET { return Err(io::Error::last_os_error()); }
