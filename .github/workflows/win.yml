@@ -99,7 +99,7 @@ jobs:
           $after = Ip
           "После выхода: $after"
           # 1б. Режим видео: сигнальный канал звонка должен идти мимо туннеля, иначе через ~20 с обрыв.
-          $p = Start-Process win\LastCall-Windows.exe -ArgumentList "--test", $link.Trim(), "video", "$PWD\shots\video.log", "75" -PassThru
+          $p = Start-Process win\LastCall-Windows.exe -ArgumentList "--test", $link.Trim(), "video", "$PWD\shots\video.log", "150" -PassThru
           for ($i = 0; $i -lt 90; $i++) { Start-Sleep 1; if ((Test-Path shots\video.log) -and (Select-String -Path shots\video.log -Pattern '"connected"' -Quiet)) { break } }
           Start-Sleep 45
           $vvia = Ip
