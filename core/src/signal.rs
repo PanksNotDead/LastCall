@@ -27,7 +27,7 @@ fn dial(url: &str, origin: &str) -> Result<WebSocket<Stream>, String> {
     let mut last = String::from("адрес не найден");
     let mut tcp = None;
     for a in addr.to_socket_addrs().map_err(|e| e.to_string())? {
-        match TcpStream::connect_timeout(&a, Duration::from_secs(8)) { Ok(s) => { tcp = Some(s); break; } Err(e) => last = e.to_string() }
+        match crate::sys::tcp(&a, Duration::from_secs(8)) { Ok(s) => { tcp = Some(s); break; } Err(e) => last = e.to_string() }
     }
     let tcp = tcp.ok_or(last)?;
     tcp.set_read_timeout(Some(Duration::from_secs(12))).ok();

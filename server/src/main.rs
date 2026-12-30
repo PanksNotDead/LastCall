@@ -257,7 +257,17 @@ fn probe() -> Result<(), String> {
     Err("пакет не дошёл: VK не соединяет ретрансляторы между собой. Режим В не работает, останется режим Б".into())
 }
 
+/// Сервер останавливают (обновление, перезапуск): сперва вежливо выходим из звонков. Иначе VK ещё пару минут
+/// считает нас участником, вернувшийся сервер становится третьим, и звонок уходит на видеосервер.
+pub static STOPPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+extern "C" fn on_term(_: libc::c_int) { STOPPING.store(true, std::sync::atomic::Ordering::Relaxed); lastcall_core::sfu::QUIT.store(true, std::sync::atomic::Ordering::Relaxed); }
+
 fn run(path: &str) -> Result<(), String> {
+    unsafe { libc::signal(libc::SIGTERM, on_term as *const () as libc::sighandler_t); libc::signal(libc::SIGINT, on_term as *const () as libc::sighandler_t); }
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if STOPPING.load(std::sync::atomic::Ordering::Relaxed) { std::thread::sleep(std::time::Duration::from_secs(3)); std::process::exit(0); }
+    });
     if let Some(d) = std::path::Path::new(path).parent() { std::fs::create_dir_all(d).ok(); }
     let d = db::Db::open(path)?;
     let private = setup(&d)?;

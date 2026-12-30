@@ -53,7 +53,7 @@ pub fn supervise(app: Arc<App>) {
 
 fn room(app: Arc<App>, device: i64, video: bool, stop: Arc<AtomicBool>) {
     let mut pause = 2;
-    while !stop.load(Ordering::Relaxed) {
+    while !stop.load(Ordering::Relaxed) && !crate::STOPPING.load(Ordering::Relaxed) {
         let begin = Instant::now();
         match visit(&app, device, video, &stop) {
             Ok(()) => pause = 1,
@@ -109,8 +109,8 @@ fn visit(app: &Arc<App>, device: i64, video: bool, stop: &AtomicBool) -> Result<
     // Поэтому дополнительные доступы к ретрансляторам берём во втором (видео) звонке: там видеосервер и так нужен.
     let spare = || { let d = app.db.lock().unwrap().device(device).ok(); d.map(|d| d.room_b).filter(|r| !r.is_empty()).unwrap_or_else(|| room.clone()) };
     let mut groups: VecDeque<u64> = VecDeque::new();
-    while !stop.load(Ordering::Relaxed) {
-        let Some(v) = sig.next(Duration::from_secs(2))? else { continue };
+    while !stop.load(Ordering::Relaxed) && !crate::STOPPING.load(Ordering::Relaxed) {
+        let Some(v) = sig.next(Duration::from_secs(1))? else { continue };
         if v["notification"] == "closed-conversation" { return Err("звонок закрыт".into()); }
         if v["notification"] == "topology-changed" && v["topology"] == "SERVER" { return fresh("перешёл на видеосервер"); }
         let Some((from, text)) = signal::whispered(&v) else { continue };

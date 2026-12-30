@@ -309,6 +309,8 @@ pub fn wait_server(sig: &mut Signal, hello: &Value, end: Instant) -> Result<(), 
 /// `refresh` — для сервера: пока через звонок никто не ходит, видеосвязь периодически заводится заново,
 /// а новый участник в простаивающем звонке — повод переподключиться сразу. Так телефон не упирается
 /// в устаревшую подписку видеосервера.
+/// Выход из всех видеозвонков (сервер останавливается): звонок завершается, VK видит, что мы ушли.
+pub static QUIT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn run(mut sig: Signal, people: Vec<String>, pipe: Pipe, refresh: bool, mut up: impl FnMut()) -> String {
     match drive(&mut sig, people, &pipe, refresh, &mut up) { Ok(()) => "видеосвязь завершена".into(), Err(e) => e }
 }
@@ -334,6 +336,7 @@ fn drive(sig: &mut Signal, people: Vec<String>, pipe: &Pipe, refresh: bool, up: 
     pipe.set_nonblocking(true).ok();
     sys::buffers(pipe.raw(), 1 << 20);
     loop {
+        if QUIT.load(std::sync::atomic::Ordering::Relaxed) { return Ok(()); }
         // Всё, что накопила библиотека: пакеты в сеть и события.
         let wait = loop {
             match m.rtc.poll_output().map_err(|e| e.to_string())? {

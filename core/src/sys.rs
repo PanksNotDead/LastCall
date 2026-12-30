@@ -139,6 +139,7 @@ mod imp {
     }
     /// Сокет уходит в сеть мимо VPN — нужно только на Windows: на Android приложение и так вне туннеля.
     pub fn bypass(_s: &UdpSocket) {}
+    pub fn tcp(a: &std::net::SocketAddr, t: std::time::Duration) -> io::Result<std::net::TcpStream> { std::net::TcpStream::connect_timeout(a, t) }
 }
 
 #[cfg(windows)]
@@ -219,6 +220,37 @@ mod imp {
         // IP_UNICAST_IF ждёт номер интерфейса в сетевом порядке байт.
         let v = i.to_be();
         unsafe { ws::setsockopt(s.raw() as usize, ws::IPPROTO_IP, ws::IP_UNICAST_IF, &v as *const u32 as _, 4); }
+    }
+
+    /// Соединение TCP к VK (сигнальный канал звонка) мимо VPN. Без этого после включения маршрутов
+    /// уже открытый канал уходит в туннель с чужим адресом отправителя и через ~20 с рвётся.
+    pub fn tcp(a: &std::net::SocketAddr, t: std::time::Duration) -> io::Result<std::net::TcpStream> {
+        use std::os::windows::io::FromRawSocket;
+        let i = BYPASS_IF.load(std::sync::atomic::Ordering::Relaxed);
+        let std::net::SocketAddr::V4(v4) = a else { return std::net::TcpStream::connect_timeout(a, t) };
+        if i == 0 { return std::net::TcpStream::connect_timeout(a, t); }
+        unsafe {
+            let s = ws::socket(ws::AF_INET as _, ws::SOCK_STREAM as _, ws::IPPROTO_TCP as _);
+            if s == ws::INVALID_SOCKET { return Err(io::Error::last_os_error()); }
+            let stream = std::net::TcpStream::from_raw_socket(s as _);
+            let v = i.to_be();
+            ws::setsockopt(s, ws::IPPROTO_IP as _, ws::IP_UNICAST_IF as _, &v as *const u32 as _, 4);
+            stream.set_nonblocking(true)?;
+            let mut sa: ws::SOCKADDR_IN = std::mem::zeroed();
+            sa.sin_family = ws::AF_INET as _;
+            sa.sin_port = v4.port().to_be();
+            sa.sin_addr.S_un.S_addr = u32::from_ne_bytes(v4.ip().octets());
+            if ws::connect(s, &sa as *const ws::SOCKADDR_IN as *const ws::SOCKADDR, std::mem::size_of::<ws::SOCKADDR_IN>() as i32) != 0 {
+                let e = ws::WSAGetLastError();
+                if e != ws::WSAEWOULDBLOCK as _ { return Err(io::Error::from_raw_os_error(e as i32)); }
+            }
+            let mut p = [ws::WSAPOLLFD { fd: s, events: ws::POLLWRNORM as _, revents: 0 }];
+            if ws::WSAPoll(p.as_mut_ptr(), 1, t.as_millis().min(60_000) as i32) <= 0 { return Err(io::Error::new(io::ErrorKind::TimedOut, "нет ответа")); }
+            if let Some(e) = stream.take_error()? { return Err(e); }
+            if p[0].revents as i32 & (ws::POLLERR as i32 | ws::POLLHUP as i32) != 0 { return Err(io::Error::new(io::ErrorKind::ConnectionRefused, "соединение отвергнуто")); }
+            stream.set_nonblocking(false)?;
+            Ok(stream)
+        }
     }
 }
 pub use imp::*;

@@ -95,6 +95,16 @@ jobs:
           Wait-Process -Id $p.Id -Timeout 120 -ErrorAction SilentlyContinue
           $after = Ip
           "После выхода: $after"
+          # 1б. Режим видео: сигнальный канал звонка должен идти мимо туннеля, иначе через ~20 с обрыв.
+          $p = Start-Process win\LastCall-Windows.exe -ArgumentList "--test", $link.Trim(), "video", "$PWD\shots\video.log", "75" -PassThru
+          for ($i = 0; $i -lt 90; $i++) { Start-Sleep 1; if ((Test-Path shots\video.log) -and (Select-String -Path shots\video.log -Pattern '"connected"' -Quiet)) { break } }
+          Start-Sleep 45
+          $vvia = Ip
+          Wait-Process -Id $p.Id -Timeout 120 -ErrorAction SilentlyContinue
+          $vfirst = (Select-String -Path shots\video.log -Pattern '"connected"' | Select-Object -First 1).LineNumber
+          $vdrops = if ($vfirst) { @(Select-String -Path shots\video.log -Pattern '"connecting"|"waiting"' | Where-Object { $_.LineNumber -gt $vfirst }).Count } else { 99 }
+          "Видео: через 45 с адрес $vvia, переподключений $vdrops"
+          $sj = "$env:APPDATA\LastCall\settings.json"; $j = Get-Content $sj -Raw | ConvertFrom-Json; $j.mode = "auto"; $j | ConvertTo-Json -Depth 6 | Set-Content $sj
           # 2. Окно: само подключается (как после перезапуска), снимок подключённого окна.
           $cfg = "$env:APPDATA\LastCall\settings.json"
           $j = Get-Content $cfg -Raw | ConvertFrom-Json; $j.on = $true; $j | ConvertTo-Json -Depth 8 | Set-Content $cfg -Encoding utf8
@@ -130,8 +140,8 @@ jobs:
           Start-Sleep 3
           route delete 0.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null; route delete 128.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null
           Start-Sleep 2
-          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak) -and ($drops -eq 0) -and ($okp -ge $n - 6)
-          $res = "connected=$on direct=$direct via=$via mbit=$mbit leak=$leak after=$after gui=$gui pages=$okp/$n drops=$drops ok=$ok"
+          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak) -and ($drops -eq 0) -and ($vdrops -eq 0) -and ($vvia -eq $via) -and ($okp -ge $n - 6)
+          $res = "connected=$on direct=$direct via=$via mbit=$mbit leak=$leak after=$after gui=$gui pages=$okp/$n drops=$drops video=$vvia/$vdrops ok=$ok"
           $res
           $res | Out-File -Encoding utf8 shots\result.txt
           git config user.name ci; git config user.email ci@localhost
