@@ -84,7 +84,7 @@ fn post(http: &ureq::Agent, url: &str, kind: &str, body: &str) -> Res<Value> {
 impl Guest {
     /// `hash` — приглашение, для которого нужен гость; пусто — гость создаёт свой звонок.
     pub fn new(hash: &str) -> Res<Self> {
-        let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).http_status_as_error(false)
+        let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).http_status_as_error(false).ip_family(ureq::config::IpFamily::Ipv4Only)
             .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36").build().into();
         let api = base("LASTCALL_RAPI", "https://u.myteam.vmailru.net") + "/api/v150";
         let fb = base("LASTCALL_FB", "https://calls.okcdn.ru") + "/fb.do";
@@ -165,7 +165,7 @@ pub struct Account {
 use serde::{Deserialize, Serialize};
 
 fn http() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).http_status_as_error(false)
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).http_status_as_error(false).ip_family(ureq::config::IpFamily::Ipv4Only)
         .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36").build().into()
 }
 fn vk_post(http: &ureq::Agent, url: &str, body: &str) -> Res<Value> {

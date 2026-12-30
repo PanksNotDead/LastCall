@@ -26,7 +26,8 @@ fn dial(url: &str, origin: &str) -> Result<WebSocket<Stream>, String> {
     let addr = if host.contains(':') { host.to_string() } else { format!("{host}:{}", if tls { 443 } else { 80 }) };
     let mut last = String::from("адрес не найден");
     let mut tcp = None;
-    for a in addr.to_socket_addrs().map_err(|e| e.to_string())? {
+    // Только IPv4: VK отвечает и так, а соединение IPv6 на компьютере с VPN ушло бы в туннель.
+    for a in addr.to_socket_addrs().map_err(|e| e.to_string())?.filter(|a| a.is_ipv4()) {
         match crate::sys::tcp(&a, Duration::from_secs(8)) { Ok(s) => { tcp = Some(s); break; } Err(e) => last = e.to_string() }
     }
     let tcp = tcp.ok_or(last)?;

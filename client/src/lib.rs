@@ -310,7 +310,7 @@ impl Control {
         Ok(w)
     }
     fn allocate(&mut self, c: &Creds, count: usize) -> Result<(u64, Vec<SocketAddr>), Fail> {
-        let servers: Vec<SocketAddr> = c.hosts().iter().filter_map(|h| h.to_socket_addrs().ok()?.next()).collect();
+        let servers: Vec<SocketAddr> = c.hosts().iter().filter_map(|h| h.to_socket_addrs().ok()?.find(|a| a.is_ipv4())).collect();
         if servers.is_empty() { return Err(Fail::Retry("адрес ретранслятора не найден".into())); }
         let g = self.new_group();
         self.h.send(Cmd::Relays { group: g, servers, creds: c.clone(), count, peers: vec![] });
@@ -402,7 +402,7 @@ impl Control {
                     self.account(a);
                     match r {
                         Ok(j) => {
-                            let servers: Vec<SocketAddr> = j.turn.hosts().iter().filter_map(|h| h.to_socket_addrs().ok()?.next()).collect();
+                            let servers: Vec<SocketAddr> = j.turn.hosts().iter().filter_map(|h| h.to_socket_addrs().ok()?.find(|a| a.is_ipv4())).collect();
                             if !servers.is_empty() {
                                 let g = self.new_group();
                                 self.h.send(Cmd::Relays { group: g, servers, creds: j.turn.clone(), count: BATCH, peers: vec![] });

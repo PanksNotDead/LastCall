@@ -91,6 +91,9 @@ jobs:
           # Защита от утечек: чужая программа, привязанная к обычной сети, наружу выйти не должна.
           $leak = (curl.exe -s -m 8 --interface $phys https://1.1.1.1/cdn-cgi/trace | Select-String '^ip=').Line
           "Мимо VPN: '$leak' (должно быть пусто)"
+          # Сама программа мимо туннеля выйти может (иначе не переподключится после обрыва).
+          $self = (Start-Process win\LastCall-Windows.exe -ArgumentList "--net-check", "1.1.1.1:443" -Wait -PassThru).ExitCode
+          "Программа мимо туннеля: код $self (должно быть 0)"
           route print -4 | Select-String "128.0.0.0|0.0.0.0 " | Out-String | Write-Output
           Wait-Process -Id $p.Id -Timeout 120 -ErrorAction SilentlyContinue
           $after = Ip
@@ -140,8 +143,8 @@ jobs:
           Start-Sleep 3
           route delete 0.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null; route delete 128.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null
           Start-Sleep 2
-          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak) -and ($drops -eq 0) -and ($vdrops -eq 0) -and ($vvia -eq $via) -and ($okp -ge $n / 2)
-          $res = "connected=$on direct=$direct via=$via mbit=$mbit leak=$leak after=$after gui=$gui pages=$okp/$n drops=$drops video=$vvia/$vdrops ok=$ok"
+          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak) -and ($self -eq 0) -and ($drops -eq 0) -and ($vdrops -eq 0) -and ($vvia -eq $via) -and ($okp -ge $n / 2)
+          $res = "connected=$on direct=$direct via=$via mbit=$mbit leak=$leak self=$self after=$after gui=$gui pages=$okp/$n drops=$drops video=$vvia/$vdrops ok=$ok"
           $res
           $res | Out-File -Encoding utf8 shots\result.txt
           git config user.name ci; git config user.email ci@localhost
