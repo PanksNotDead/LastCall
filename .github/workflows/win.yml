@@ -134,17 +134,27 @@ jobs:
             if ($len -gt 2000) { $okp++ }
             "  $u — $len байт"
           } }
-          Stop-Process -Id $bg.Id -Force -ErrorAction SilentlyContinue
-          Shot "window-after-browsing.png"
           $drops = @(Select-String -Path $jl -Pattern '"waiting"|"connecting"' | Where-Object { $_.LineNumber -gt (Select-String -Path $jl -Pattern '"connected"' | Select-Object -First 1).LineNumber }).Count
+          Stop-Process -Id $bg.Id -Force -ErrorAction SilentlyContinue
+          # Обрыв и восстановление при включённой защите: на 25 с запрещаем программе UDP (связь с VK рвётся),
+          # потом разрешаем — она должна сама переподключиться (для этого ей нужно выйти к VK мимо туннеля).
+          $before = @(Select-String -Path $jl -Pattern '"connected"').Count
+          $exe = (Resolve-Path win\LastCall-Windows.exe).Path
+          New-NetFirewallRule -DisplayName lcblock -Direction Outbound -Program $exe -Protocol UDP -Action Block | Out-Null
+          Start-Sleep 25
+          Remove-NetFirewallRule -DisplayName lcblock
+          $back = $false
+          for ($i = 0; $i -lt 120; $i++) { Start-Sleep 1; if (@(Select-String -Path $jl -Pattern '"connected"').Count -gt $before) { $back = $true; break } }
+          "После обрыва переподключилась: $back"
+          Shot "window-after-browsing.png"
           "Страниц открылось: $okp из $n, переподключений: $drops"
           Copy-Item $jl shots\gui-log.txt
           Stop-Process -Id $g.Id -Force -ErrorAction SilentlyContinue
           Start-Sleep 3
           route delete 0.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null; route delete 128.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null
           Start-Sleep 2
-          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak) -and ($self -eq 0) -and ($drops -eq 0) -and ($vdrops -eq 0) -and ($vvia -eq $via) -and ($okp -ge $n / 2)
-          $res = "connected=$on direct=$direct via=$via mbit=$mbit leak=$leak self=$self after=$after gui=$gui pages=$okp/$n drops=$drops video=$vvia/$vdrops ok=$ok"
+          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak) -and ($self -eq 0) -and ($drops -eq 0) -and $back -and ($vdrops -eq 0) -and ($vvia -eq $via) -and ($okp -ge $n / 2)
+          $res = "connected=$on direct=$direct via=$via mbit=$mbit leak=$leak self=$self after=$after gui=$gui pages=$okp/$n drops=$drops back=$back video=$vvia/$vdrops ok=$ok"
           $res
           $res | Out-File -Encoding utf8 shots\result.txt
           git config user.name ci; git config user.email ci@localhost
