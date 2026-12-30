@@ -1,0 +1,60 @@
+12-30 22:48:19.902  3291  3291 I AndroidRuntime: Leaving lock profiling enabled
+12-30 22:48:19.981  3291  3291 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-30 22:48:21.015  3291  3291 D AndroidRuntime: Shutting down VM
+12-30 22:48:22.137  3313  3313 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-30 22:48:22.141  3313  3313 I AndroidRuntime: Using default boot image
+12-30 22:48:22.141  3313  3313 I AndroidRuntime: Leaving lock profiling enabled
+12-30 22:48:22.220  3313  3313 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-30 22:48:23.257  3313  3313 D AndroidRuntime: Shutting down VM
+12-30 22:48:24.152  3331  3331 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-30 22:48:24.155  3331  3331 I AndroidRuntime: Using default boot image
+12-30 22:48:24.155  3331  3331 I AndroidRuntime: Leaving lock profiling enabled
+12-30 22:48:24.234  3331  3331 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-30 22:48:25.297  3331  3331 D AndroidRuntime: Shutting down VM
+12-30 22:48:26.517   504  2063 D CoreBackPreview: Window{aca8a88 u0 app.lastcall.admin/app.lastcall.admin.AdminActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@72e95d6, mPriority=0, mIsAnimationCallback=false}
+12-30 22:48:26.517   504  2063 D CoreBackPreview: Window{aca8a88 u0 app.lastcall.admin/app.lastcall.admin.AdminActivity}: Setting back callback null
+12-30 22:48:26.537   504  2063 W InputManager-JNI: Input channel object 'aca8a88 app.lastcall.admin/app.lastcall.admin.AdminActivity (client)' was disposed without first being removed with the input manager!
+12-30 22:48:26.569   504  2063 D CoreBackPreview: Window{ff6530a u0 app.lastcall.admin/app.lastcall.admin.AdminActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@26289ae, mPriority=0, mIsAnimationCallback=false}
+12-30 22:48:27.360   504  2063 D CoreBackPreview: Window{cfc53f8 u0 app.lastcall.admin/app.lastcall.admin.AdminActivity}: Setting back callback OnBackInvokedCallbackInfo{mCallback=android.window.IOnBackInvokedCallback$Stub$Proxy@53610c2, mPriority=0, mIsAnimationCallback=false}
+12-30 22:48:34.226  3359  3359 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-30 22:48:34.229  3359  3359 I AndroidRuntime: Using default boot image
+12-30 22:48:34.229  3359  3359 I AndroidRuntime: Leaving lock profiling enabled
+12-30 22:48:34.305  3359  3359 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-30 22:48:35.336  3359  3359 D AndroidRuntime: Shutting down VM
+12-30 22:48:36.446  3381  3381 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-30 22:48:36.450  3381  3381 I AndroidRuntime: Using default boot image
+12-30 22:48:36.450  3381  3381 I AndroidRuntime: Leaving lock profiling enabled
+12-30 22:48:36.526  3381  3381 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-30 22:48:37.555  3381  3381 D AndroidRuntime: Shutting down VM
+12-30 22:48:38.452  3399  3399 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-30 22:48:38.455  3399  3399 I AndroidRuntime: Using default boot image
+12-30 22:48:38.455  3399  3399 I AndroidRuntime: Leaving lock profiling enabled
+12-30 22:48:38.532  3399  3399 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-30 22:48:39.549  3399  3399 D AndroidRuntime: Shutting down VM
+12-30 22:48:40.439   504  2317 D CoreBackPreview: Window{cfc53f8 u0 app.lastcall.admin/app.lastcall.admin.AdminActivity}: Setting back callback null
+12-30 22:48:40.459   504  2317 W InputManager-JNI: Input channel object 'cfc53f8 app.lastcall.admin/app.lastcall.admin.AdminActivity (client)' was disposed without first being removed with the input manager!
+12-30 22:48:46.474  3426  3426 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-30 22:48:46.477  3426  3426 I AndroidRuntime: Using default boot image
+12-30 22:48:46.477  3426  3426 I AndroidRuntime: Leaving lock profiling enabled
+12-30 22:48:46.555  3426  3426 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-30 22:48:47.458   504  2317 D CoreBackPreview: Window{ff6530a u0 app.lastcall.admin/app.lastcall.admin.AdminActivity}: Setting back callback null
+12-30 22:48:47.470   504  2317 W InputManager-JNI: Input channel object 'ff6530a app.lastcall.admin/app.lastcall.admin.AdminActivity (client)' was disposed without first being removed with the input manager!
+12-30 22:48:47.548   504  2356 I ImeTracker: app.lastcall.admin:53dbdd0b: onRequestHide at ORIGIN_SERVER_HIDE_INPUT reason HIDE_UNSPECIFIED_WINDOW
+12-30 22:48:47.571   504  2061 I ImeTracker: app.lastcall.admin:53dbdd0b: onFailed at PHASE_WM_HAS_IME_INSETS_CONTROL_TARGET
+12-30 22:48:49.184  3426  3426 D AndroidRuntime: Shutting down VM
+12-30 22:48:50.344  3453  3453 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-30 22:48:50.347  3453  3453 I AndroidRuntime: Using default boot image
+12-30 22:48:50.347  3453  3453 I AndroidRuntime: Leaving lock profiling enabled
+12-30 22:48:50.429  3453  3453 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-30 22:48:51.475  3453  3453 D AndroidRuntime: Shutting down VM
+12-30 22:48:51.658   504  2061 W NotificationService: Toast already killed. pkg=app.lastcall.admin token=android.os.BinderProxy@9a8f318
+12-30 22:48:54.372  3471  3471 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-30 22:48:54.375  3471  3471 I AndroidRuntime: Using default boot image
+12-30 22:48:54.375  3471  3471 I AndroidRuntime: Leaving lock profiling enabled
+12-30 22:48:54.451  3471  3471 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-30 22:48:55.490  3471  3471 D AndroidRuntime: Shutting down VM
+12-30 22:48:56.590  3493  3493 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-30 22:48:56.594  3493  3493 I AndroidRuntime: Using default boot image
+12-30 22:48:56.594  3493  3493 I AndroidRuntime: Leaving lock profiling enabled
+12-30 22:48:56.672  3493  3493 D AndroidRuntime: Calling main entry com.android.commands.uiautomator.Launcher
+12-30 22:48:57.700  3493  3493 D AndroidRuntime: Shutting down VM
