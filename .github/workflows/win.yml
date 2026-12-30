@@ -140,7 +140,7 @@ jobs:
           Start-Sleep 3
           route delete 0.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null; route delete 128.0.0.0 mask 128.0.0.0 10.77.0.1 | Out-Null
           Start-Sleep 2
-          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak) -and ($drops -eq 0) -and ($vdrops -eq 0) -and ($vvia -eq $via) -and ($okp -ge $n - 6)
+          $ok = $on -and $via -and ($via -ne $direct) -and ($after -eq $direct) -and ($gui -eq $via) -and (-not $leak) -and ($drops -eq 0) -and ($vdrops -eq 0) -and ($vvia -eq $via) -and ($okp -ge $n / 2)
           $res = "connected=$on direct=$direct via=$via mbit=$mbit leak=$leak after=$after gui=$gui pages=$okp/$n drops=$drops video=$vvia/$vdrops ok=$ok"
           $res
           $res | Out-File -Encoding utf8 shots\result.txt

@@ -111,7 +111,11 @@ impl Control {
         let mut tries = 0u32;
         while !self.stop {
             self.changed = false;
-            let order: &[bool] = match self.cfg.mode.as_str() { "relay" => &[false], "video" => &[true], _ if prefer_video => &[true, false], _ => &[false, true] };
+            // «Только ретрансляторы»: если сервер дважды не нашёлся в звонке, он, скорее всего, завёл новый
+            // (VK перевёл старый на видеосервер). Узнать новый можно только у самого сервера — заходим разок
+            // через видеозвонок, берём свежий список звонков и возвращаемся к ретрансляторам.
+            let refresh = self.cfg.mode == "relay" && tries == 2;
+            let order: &[bool] = match self.cfg.mode.as_str() { "relay" if refresh => &[false, true], "relay" => &[false], "video" => &[true], _ if prefer_video => &[true, false], _ => &[false, true] };
             let mut why = String::new();
             let mut up = None;
             for &video in order {
@@ -124,6 +128,13 @@ impl Control {
                 if self.changed { break; }
             }
             if let Some((video, w)) = up {
+                if video && self.cfg.mode == "relay" {
+                    let before = self.calls.clone();
+                    self.learn(&w);
+                    self.clear();
+                    if self.calls != before { tries = 0; self.step("Сервер сменил звонок, входим в новый"); } else { tries += 1; }
+                    continue;
+                }
                 tries = 0;
                 // Рабочий режим пробуем первым и в следующий раз.
                 prefer_video = video;
